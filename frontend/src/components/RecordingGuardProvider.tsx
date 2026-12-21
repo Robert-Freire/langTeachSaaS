@@ -106,8 +106,8 @@ export function RecordingGuardProvider({ children }: { children: ReactNode }) {
               {phase === 'recording' ? 'Keep recording' : 'Stay on this page'}
             </AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => void leave()}
-              className="bg-red-600 text-white hover:bg-red-700"
               data-testid="recording-leave-btn"
             >
               Leave anyway
