@@ -1,6 +1,11 @@
 import { type SessionLog, parseTopicTags } from '../api/sessionLogs'
 import { formatMonthDay } from '../utils/formatDate'
 
+/** "Session" is what a session is called until it gets a title. */
+export function isUntitled({ title }: Pick<SessionLog, 'title'>): boolean {
+  return !title?.trim() || title.trim() === 'Session'
+}
+
 /**
  * Display title for a session in list/history views.
  * Returns the explicit title if set, falls back to the first topic tag,
@@ -23,7 +28,7 @@ export function getSessionTitle(session: SessionLog): string {
  * truncate, or letting the text flow freely).
  */
 export function getDisplayTitle(session: SessionLog): string {
-  if (session.title && session.title !== 'Session') return session.title
+  if (!isUntitled(session)) return session.title!
   return session.actualContent || session.generalNotes || session.plannedContent || 'Session'
 }
 

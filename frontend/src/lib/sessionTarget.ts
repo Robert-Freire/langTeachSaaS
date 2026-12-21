@@ -1,5 +1,6 @@
 import { parseTopicTags, type SessionLog } from '../api/sessionLogs'
 import { formatDateShort } from '../utils/formatDate'
+import { isUntitled } from './sessionUtils'
 
 /** The student or group whose page is open. At most one of the two is set. */
 export interface SessionOwner {
@@ -35,11 +36,8 @@ export function closestSessions(sessions: SessionLog[], date: string, count = 3)
     .slice(0, count)
 }
 
-/** 'Session' is what a session is called until it gets a title. */
-const isUntitled = (title: string | null) => !title?.trim() || title.trim() === 'Session'
-
 export function sessionLabel(session: SessionLog): string {
-  return `${formatSessionDay(sessionDay(session))} · ${isUntitled(session.title) ? 'Untitled session' : session.title!.trim()}`
+  return `${formatSessionDay(sessionDay(session))} · ${isUntitled(session) ? 'Untitled session' : session.title!.trim()}`
 }
 
 /** A proposal value as the teacher should read it. Topic tags travel as JSON. */
@@ -50,7 +48,7 @@ export function readableFieldValue(field: string, value: string): string {
 
 /** What a session has saved in a field the assistant can change, or null when it is empty. */
 export function savedFieldValue(session: SessionLog, field: string): string | null {
-  if (field === 'title' && isUntitled(session.title)) return null
+  if (field === 'title' && isUntitled(session)) return null
   const value = session[field as keyof SessionLog]
   if (value === null || value === undefined) return null
   if (field === 'topicTags' && parseTopicTags(String(value)).length === 0) return null
