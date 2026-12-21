@@ -44,3 +44,4 @@ Out-of-scope observations logged by agents during implementation. Each row is so
 | #1418 | 2026-12-21 | medium | Session log pages keep their two-column layout on phones (390px): the left panel is clipped and the form is squeezed |
 | #1418 | 2026-12-21 | low | The assistant panel discards its own recording when closed or when the tab is hidden, without asking |
 | #1418 | 2026-12-21 | medium | Delete confirmations show an indigo button instead of red: `className="bg-red-600"` on `AlertDialogAction` is covered by the default variant's gradient. Use `variant="destructive"` (Lessons, LessonEditor, StudentForm, GroupForm, CourseDetail, SessionHistoryTab) |
+| #1418 | 2026-12-21 | low | Resending a voice note whose first upload reached the server but whose reply was lost stores a second blob and note (CodeRabbit, PR #1420). Needs an idempotency key on POST /api/voice-notes |

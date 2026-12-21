@@ -244,6 +244,7 @@ export function AudioRecorder({
             variant="ghost"
             size="sm"
             onClick={reset}
+            disabled={disabled}
             data-testid="record-again-button"
           >
             Record again
@@ -262,7 +263,7 @@ export function AudioRecorder({
             variant="ghost"
             size="sm"
             onClick={() => void uploadFile(failedUpload.file, failedUpload.source)}
-            disabled={startInFlight}
+            disabled={disabled || startInFlight}
             data-testid="retry-button"
           >
             Try again
@@ -276,7 +277,7 @@ export function AudioRecorder({
               if (failedUpload.source === 'mic') void start()
               else fileInputRef.current?.click()
             }}
-            disabled={startInFlight}
+            disabled={disabled || startInFlight}
             data-testid="replace-recording-button"
           >
             {failedUpload.source === 'mic' ? 'Record again' : 'Choose another file'}

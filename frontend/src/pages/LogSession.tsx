@@ -1109,6 +1109,8 @@ export default function LogSession() {
             </div>
             <AudioRecorder
               onStateChange={onRecorderStateChange}
+              // One recording at a time: a second one would unlock the page when the first analysis ends
+              disabled={isExtracting}
               onVoiceNote={(note) => {
                 setVoiceNoteId(note.id)
                 setExtractionError(null)

@@ -170,8 +170,10 @@ describe.each(pages)('recording a session ($name)', ({ path, home }) => {
     await act(async () => upload.resolve(NOTE))
     await screen.findByTestId('extracting-indicator')
     expectLocked('Processing recording...')
+    expect(screen.getByTestId('record-again-button')).toBeDisabled()
     await act(async () => extraction.resolve(EXTRACTED as never))
     await expectUnlocked()
+    expect(screen.getByTestId('record-again-button')).toBeEnabled()
     expect(screen.getByTestId('actual-content')).toHaveValue('Subjunctive')
 
     await userEvent.click(screen.getByTestId('done-btn'))
