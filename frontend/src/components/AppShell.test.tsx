@@ -21,6 +21,16 @@ vi.mock('../api/students', () => ({
   getStudent: vi.fn().mockResolvedValue({ id: '123', name: 'Ana García' }),
 }))
 
+vi.mock('../api/sessionLogs', async importOriginal => ({
+  ...await importOriginal<typeof import('../api/sessionLogs')>(),
+  listSessions: vi.fn(async () => [{ id: 's9', title: 'Elegida', sessionDate: '2026-05-01', topicTags: '[]' }]),
+  getSession: vi.fn(async (_: string, id: string) => ({ id, title: `Title ${id}`, sessionDate: '2026-05-01', topicTags: '[]' })),
+}))
+vi.mock('../api/groups', () => ({
+  getGroupSession: vi.fn(async () => ({ id: 'gs1', title: 'Del grupo', sessionDate: '2026-05-01', topicTags: '[]' })),
+  listGroupSessions: vi.fn(async () => []),
+}))
+
 vi.mock('@auth0/auth0-react', () => ({
   useAuth0: () => ({
     user: { name: 'Test User', email: 'test@example.com', picture: '' },
@@ -68,6 +78,36 @@ describe('AppShell', () => {
     vi.clearAllMocks()
   })
 
+  async function openWithSessionNote(path: string) {
+    const user = userEvent.setup()
+    mockPropose.mockResolvedValueOnce({ proposals: [
+      { id: 'p1', type: 'session', field: 'homeworkAssigned', label: 'Homework', oldValue: null, newValue: 'Leer', payload: null },
+    ] })
+    const { router } = renderShellWithRouter(path)
+    await user.click(screen.getByTestId('open-assistant-btn'))
+    await user.type(await screen.findByTestId('assistant-input'), 'text{Enter}')
+    await screen.findByTestId('proposal-card-p1')
+    return { user, router }
+  }
+
+  it('an open group session is the target of the notes', async () => {
+    await openWithSessionNote('/groups/g1/sessions/gs1/edit')
+    await waitFor(() => expect(screen.getByTestId('session-target-name')).toHaveTextContent('Del grupo'))
+    expect(screen.queryByTestId('session-target-change')).not.toBeInTheDocument()
+  })
+
+  it('a session picked on one page is forgotten on the next, and the open page always wins', async () => {
+    const { user, router } = await openWithSessionNote('/students/123')
+    await user.click(await screen.findByTestId('session-picker-row-s9'))
+    expect(screen.getByTestId('session-target-change')).toBeInTheDocument()
+
+    await act(async () => { await router.navigate('/students/123/sessions/s1/edit') })
+    await waitFor(() => expect(screen.getByTestId('session-target-name')).toHaveTextContent('Title s1'))
+    await act(async () => { await router.navigate('/students/456') })
+    expect(screen.getByTestId('session-picker-banner')).toBeInTheDocument()
+    expect(screen.getByTestId('apply-all-btn')).toBeDisabled()
+  })
+
   it.each([
     ['stays', '/students/123', '/students/123/sessions/s1/edit'],
     ['has moved to a group', '/groups/g1', '/groups/g1'],
@@ -81,7 +121,8 @@ describe('AppShell', () => {
     const { router } = renderShellWithRouter('/students/123/sessions/s1/edit')
     await user.click(screen.getByTestId('open-assistant-btn'))
     await user.type(await screen.findByTestId('assistant-input'), 'text{Enter}')
-    await user.click(await screen.findByTestId('apply-all-btn'))
+    await waitFor(() => expect(screen.getByTestId('apply-all-btn')).toBeEnabled())
+    await user.click(screen.getByTestId('apply-all-btn'))
     await waitFor(() => expect(applySessionProposal).toHaveBeenCalled())
 
     await act(async () => { await router.navigate(currentPath) })

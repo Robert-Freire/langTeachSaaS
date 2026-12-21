@@ -152,7 +152,7 @@ test.describe('Apply all', () => {
   test('open group session keeps every applied field', async () => {
     const target = await openSession(page, `/groups/${await newGroup(page)}`)
     await mockAssistant(page, 400)
-    await applyAll(page, `session-picker-row-${target.id}`)
+    await applyAll(page)
     await expectAllKept(page, target)
   })
 
@@ -162,7 +162,7 @@ test.describe('Apply all', () => {
     const saved = page.waitForResponse(r => r.request().method() === 'PUT' && r.ok())
     await page.getByTestId('homework-assigned').fill('Deberes anteriores.')
     await saved
-    await applyAll(page, `session-picker-row-${target.id}`)
+    await applyAll(page)
     await expectAllKept(page, target)
   })
 

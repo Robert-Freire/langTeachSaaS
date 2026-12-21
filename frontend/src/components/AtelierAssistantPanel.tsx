@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
-import { Sparkles, X, Send, Mic, Square, Loader2, AlertCircle, ThumbsUp, ThumbsDown, Plus, CalendarDays, Check } from 'lucide-react'
+import { Sparkles, X, Send, Mic, Square, Loader2, AlertCircle, ThumbsUp, ThumbsDown } from 'lucide-react'
 import { Sheet, SheetContent } from '@/components/ui/sheet'
 import { Input } from '@/components/ui/input'
 import { uploadVoiceNote } from '@/api/voiceNotes'
@@ -10,10 +10,10 @@ import { submitVoiceFeedback } from '@/api/assistant'
 import { MAX_RECORDING_SECONDS, WARN_REMAINING_SECONDS } from '@/lib/recordingLimits'
 import { formatDuration } from '@/lib/formatDuration'
 import { BRAND_NAME } from '@/lib/brand'
-import { useQuery } from '@tanstack/react-query'
-import { listSessions } from '@/api/sessionLogs'
-import { listGroupSessions } from '@/api/groups'
-import { formatMonthDay } from '@/utils/formatDate'
+import SessionTarget from '@/components/assistant/SessionTarget'
+import { useSessionTarget } from '@/hooks/useSessionTarget'
+import { savedFieldValue } from '@/lib/sessionTarget'
+import { todayLocalDateStr } from '@/utils/formatDate'
 
 const MIN_DURATION_S = 1
 
@@ -54,7 +54,12 @@ interface Props {
   studentId?: string | null
   sessionId?: string | null
   groupId?: string | null
-  onSelectSession?: (sessionId: string) => void
+  /** The session page itself is open, so it is the target and cannot be changed here. */
+  sessionPageOpen?: boolean
+  /** The target was created by choosing 'New session'. */
+  sessionJustCreated?: boolean
+  newSessionDate?: string
+  onSelectSession?: (sessionId: string | null) => void
 }
 
 export default function AtelierAssistantPanel({
@@ -77,45 +82,36 @@ export default function AtelierAssistantPanel({
   studentId,
   sessionId,
   groupId,
+  sessionPageOpen = false,
+  sessionJustCreated = false,
+  newSessionDate = todayLocalDateStr(),
   onSelectSession,
 }: Props) {
-  const sessionContextMissing = !sessionId
-  const newSessionSelected = sessionId === 'new'
-  const hasSessionProposals = proposals.some(p => p.type === 'session' && (p.status === 'proposed' || p.status === 'error'))
-  const hasSessionProposalsWithoutContext = sessionContextMissing && hasSessionProposals
-  // Show the session picker whenever there are session proposals and no real session is selected yet
-  // (includes the 'new' selection state so the teacher can see / change their choice)
-  const showSessionPicker = (sessionContextMissing || newSessionSelected) && hasSessionProposals
-
-  const { data: recentSessions } = useQuery({
-    queryKey: ['sessions', studentId],
-    queryFn: () => listSessions(studentId!),
-    enabled: !!studentId && showSessionPicker,
-    select: (sessions) =>
-      [...sessions]
-        .filter(s => !s.isCancelled)
-        .sort((a, b) => {
-          const da = new Date(a.sessionDate ?? a.createdAt).getTime()
-          const db = new Date(b.sessionDate ?? b.createdAt).getTime()
-          return db - da
-        })
-        .slice(0, 3),
+  const sessionProposals = proposals.filter(p => p.type === 'session')
+  const pendingSessionProposals = sessionProposals.filter(p => p.status === 'proposed' || p.status === 'error')
+  const hasOwner = !!(studentId || groupId)
+  const target = useSessionTarget({
+    owner: { studentId, groupId },
+    sessionId: sessionId ?? null,
+    isOpenPage: sessionPageOpen,
+    date: newSessionDate,
+    enabled: open && sessionProposals.length > 0,
   })
+  const sessionNotReady = !hasOwner || !sessionId || target.sessionLoading
+  // Changing it now would split the note over two sessions, or leave the one just created empty
+  const targetFixed = sessionPageOpen
+    || sessionProposals.some(p => p.status === 'applying' || p.status === 'applied')
+    || (sessionJustCreated && sessionProposals.some(p => p.status !== 'proposed'))
+  const showSessionTarget = sessionId
+    ? sessionProposals.some(p => p.status !== 'dismissed')
+    : pendingSessionProposals.length > 0
 
-  const { data: groupSessions } = useQuery({
-    queryKey: ['group-sessions-picker', groupId],
-    queryFn: () => listGroupSessions(groupId!),
-    enabled: !!groupId && showSessionPicker,
-    select: (sessions) =>
-      [...sessions]
-        .filter(s => !s.isCancelled)
-        .sort((a, b) => {
-          const da = new Date(a.sessionDate ?? a.createdAt).getTime()
-          const db = new Date(b.sessionDate ?? b.createdAt).getTime()
-          return db - da
-        })
-        .slice(0, 3),
-  })
+  // What the card would replace in the chosen session. Applying and applied cards keep their own.
+  function withSavedValue(proposal: ProposalWithStatus): ProposalWithStatus {
+    if (proposal.type !== 'session' || proposal.status === 'applying' || proposal.status === 'applied') return proposal
+    if (!target.session) return sessionPageOpen ? proposal : { ...proposal, oldValue: null }
+    return { ...proposal, oldValue: savedFieldValue(target.session, proposal.field) }
+  }
 
   const [inputValue, setInputValue] = useState('')
   const [pendingClose, setPendingClose] = useState(false)
@@ -241,9 +237,8 @@ export default function AtelierAssistantPanel({
 
   function handleCloseAttempt() {
     if (uploadState === 'uploading') return
-    // session proposals in a group context (no studentId) have a permanently disabled Apply
-    // button and cannot be applied — they do not represent committable work
-    const hasBlockingWork = processing || pendingProposals.some(p => !(p.type === 'session' && !studentId))
+    // Session proposals without a student or group cannot be applied, so nothing is lost with them
+    const hasBlockingWork = processing || pendingProposals.some(p => !(p.type === 'session' && !hasOwner))
     if (recording) {
       stopMicRecording(true)
       if (hasBlockingWork) {
@@ -277,7 +272,7 @@ export default function AtelierAssistantPanel({
   }
 
   function buildProposalsJson() {
-    return JSON.stringify(proposals.map(p => ({
+    return JSON.stringify(proposals.map(withSavedValue).map(p => ({
       id: p.id, type: p.type, field: p.field, label: p.label,
       oldValue: p.oldValue, newValue: p.newValue,
       payload: p.payload ?? null, action: p.action,
@@ -287,7 +282,7 @@ export default function AtelierAssistantPanel({
   function handleThumbsUp() {
     if (!currentVoiceNoteId) return
     setFeedbackState('done-up')
-    submitVoiceFeedback(currentVoiceNoteId, 'up', undefined, studentId, sessionId, buildProposalsJson())
+    submitVoiceFeedback(currentVoiceNoteId, 'up', undefined, studentId, sessionId === 'new' ? null : sessionId, buildProposalsJson())
       .catch(() => { /* best-effort signal — swallow silently */ })
   }
 
@@ -298,7 +293,7 @@ export default function AtelierAssistantPanel({
   function handleFeedbackSend() {
     if (!currentVoiceNoteId) return
     setFeedbackState('done-down')
-    submitVoiceFeedback(currentVoiceNoteId, 'down', feedbackReason.trim() || undefined, studentId, sessionId, buildProposalsJson())
+    submitVoiceFeedback(currentVoiceNoteId, 'down', feedbackReason.trim() || undefined, studentId, sessionId === 'new' ? null : sessionId, buildProposalsJson())
       .catch(() => { /* best-effort signal — swallow silently */ })
     setFeedbackReason('')
   }
@@ -317,7 +312,7 @@ export default function AtelierAssistantPanel({
   const pendingProposals = proposals.filter(p => p.status === 'proposed')
   const applyAllBlocked = (
     (!studentId && pendingProposals.some(p => p.type === 'newSession' && !(p.payload as import('@/api/assistant').NewSessionData | null)?.groupId)) ||
-    hasSessionProposalsWithoutContext ||
+    (sessionNotReady && pendingSessionProposals.length > 0) ||
     pendingProposals.some(p => p.type === 'newSession' && (p.payload as import('@/api/assistant').NewSessionData | null)?.requiresConfirmation)
   )
 
@@ -461,56 +456,26 @@ export default function AtelierAssistantPanel({
                   </p>
                 ) : (
                   <div className="space-y-3" data-testid="proposals-list">
-                    {showSessionPicker && (
-                      <div
-                        className="flex flex-col gap-1.5 px-3 py-2.5 rounded-xl bg-violet-50"
-                        data-testid="session-picker-banner"
-                      >
-                        <p className="text-xs font-inter text-gray-700 leading-snug mb-1">
-                          Choose a session to apply these notes to:
-                        </p>
-                        <button
-                          onClick={() => onSelectSession?.('new')}
-                          className={`flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-inter font-semibold transition-colors text-left ${newSessionSelected ? 'text-indigo-700 bg-indigo-100' : 'text-indigo-600 hover:bg-indigo-50'}`}
-                          data-testid="session-picker-new"
-                        >
-                          {newSessionSelected
-                            ? <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                            : <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                          }
-                          New session
-                        </button>
-                        {groupId && groupSessions !== undefined && groupSessions.length === 0 && (
-                          <p className="text-xs font-inter text-zinc-500 italic px-2" data-testid="group-sessions-empty">
-                            No sessions have been logged for this group yet.
-                          </p>
-                        )}
-                        {(groupId ? (groupSessions ?? []) : (recentSessions ?? [])).map(session => {
-                          const dateLabel = session.sessionDate
-                            ? formatMonthDay(session.sessionDate)
-                            : session.createdAt
-                              ? formatMonthDay(session.createdAt)
-                              : null
-                          const title = session.title ?? 'Session'
-                          return (
-                            <button
-                              key={session.id}
-                              onClick={() => onSelectSession?.(session.id)}
-                              className="flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-inter text-zinc-600 hover:bg-violet-100 transition-colors text-left"
-                              data-testid={`session-picker-row-${session.id}`}
-                            >
-                              <CalendarDays className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-                              <span className="truncate">{dateLabel ? `${dateLabel} — ` : ''}{title}</span>
-                            </button>
-                          )
-                        })}
-                      </div>
+                    {showSessionTarget && (
+                      <SessionTarget
+                        sessionId={sessionId ?? null}
+                        session={target.session}
+                        hasOwner={hasOwner}
+                        isGroup={!studentId}
+                        options={target.options}
+                        listLoading={target.listLoading}
+                        listFailed={target.listFailed}
+                        onReloadList={target.reloadList}
+                        newSessionDate={newSessionDate}
+                        canChange={!targetFixed}
+                        onSelect={id => onSelectSession?.(id)}
+                      />
                     )}
                     <div className="space-y-2">
                       {proposals.map(proposal => (
                         <ProposalCard
                           key={proposal.id}
-                          proposal={proposal}
+                          proposal={withSavedValue(proposal)}
                           onApply={onApply}
                           onDismiss={onDismiss}
                           onUndo={onUndo}
@@ -518,7 +483,7 @@ export default function AtelierAssistantPanel({
                           onModify={onModify}
                           onEditPayload={onEditPayload}
                           studentId={studentId}
-                          sessionContextMissing={sessionContextMissing}
+                          sessionContextMissing={sessionNotReady}
                         />
                       ))}
                     </div>

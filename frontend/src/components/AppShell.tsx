@@ -115,7 +115,7 @@ function SidebarContent({ user, initials, onLogout, location, onNavigate }: {
 }
 
 const STUDENT_ID_RE = /^\/students\/([^/]+)/
-const SESSION_ID_RE = /^\/students\/[^/]+\/sessions\/([^/]+)/
+const SESSION_ID_RE = /^\/(?:students|groups)\/[^/]+\/sessions\/([^/]+)/
 const GROUP_ID_RE = /^\/groups\/([^/]+)/
 
 function extractStudentId(pathname: string): string | null {
@@ -163,8 +163,9 @@ export default function AppShell() {
   const assistantOpen = userWantsOpen && atelierEnabled
 
   const navigate = useNavigate()
-  const [pickerSessionId, setPickerSessionId] = useState<string | null>(null)
-  const effectiveSessionId = pickerSessionId ?? sessionId
+  // Chosen in the assistant while no session page is open. `created` when the choice was 'new' and it now exists.
+  const [picked, setPicked] = useState<{ id: string; created?: boolean } | null>(null)
+  const targetSessionId = sessionId ?? picked?.id ?? null
 
   const { data: studentData } = useQuery({
     queryKey: ['student', studentId],
@@ -178,20 +179,30 @@ export default function AppShell() {
   const handleAfterSessionApply = useCallback((appliedSessionId: string) => {
     // The teacher may have moved to another student or group while the proposals were saved
     if (currentStudentIdRef.current !== studentId) return
-    setPickerSessionId(null)
+    setPicked(null)
     if (studentId) {
       navigate(`/students/${studentId}/sessions/${appliedSessionId}/edit`)
     }
   }, [studentId, navigate])
 
-  const assistant = useAtelierAssistant(studentId, effectiveSessionId, handleAfterSessionApply, groupId)
+  const currentPathRef = useRef(location.pathname)
+  useEffect(() => { currentPathRef.current = location.pathname }, [location.pathname])
+  const handleSessionCreated = useCallback((createdId: string) => {
+    if (currentPathRef.current === location.pathname) setPicked({ id: createdId, created: true })
+  }, [location.pathname])
+
+  const assistant = useAtelierAssistant(studentId, targetSessionId, handleAfterSessionApply, groupId, {
+    openSessionId: sessionId,
+    onSessionCreated: handleSessionCreated,
+  })
 
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => {
     setDrawerOpen(false)
+    // A session picked on one page must not receive notes on another
+    setPicked(null)
     if (!isAtelierEnabled(location.pathname)) {
       setUserWantsOpen(false)
-      setPickerSessionId(null)
       assistant.reset()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -343,8 +354,8 @@ export default function AppShell() {
       {/* Atelier Assistant panel */}
       <AtelierAssistantPanel
         open={assistantOpen}
-        onClose={() => { setUserWantsOpen(false); setPickerSessionId(null); assistant.reset() }}
-        onCloseDiscarding={() => { setUserWantsOpen(false); setPickerSessionId(null); assistant.reset() }}
+        onClose={() => { setUserWantsOpen(false); setPicked(null); assistant.reset() }}
+        onCloseDiscarding={() => { setUserWantsOpen(false); setPicked(null); assistant.reset() }}
         studentName={studentData}
         transcription={assistant.transcription}
         processing={assistant.processing}
@@ -359,9 +370,12 @@ export default function AppShell() {
         onDismissAll={assistant.dismissAll}
         onEditPayload={assistant.onEditPayload}
         studentId={studentId}
-        sessionId={effectiveSessionId}
+        sessionId={targetSessionId}
+        sessionPageOpen={sessionId !== null}
+        sessionJustCreated={!!picked?.created}
+        newSessionDate={assistant.newSessionDate}
         groupId={groupId}
-        onSelectSession={setPickerSessionId}
+        onSelectSession={id => setPicked(id ? { id } : null)}
       />
     </div>
   )

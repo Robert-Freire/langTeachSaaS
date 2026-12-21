@@ -684,41 +684,27 @@ Used in the correction detail view (`RedaccionDetail.tsx`) to collect teacher ra
 
 Reference implementation: `RedaccionDetail.tsx` `CorrectionFeedback`.
 
-### 11.19 Atelier Inline Session Picker
+### 11.19 Atelier Session Target
 
-Used inside the Atelier proposals view when no session is selected and session proposals exist. Rendered as an inline banner above the proposal cards.
+Shown above the proposal cards whenever a note proposes session changes. It has two states, and the teacher always sees one of them before anything is applied. Component: `components/assistant/SessionTarget.tsx`; data: `hooks/useSessionTarget.ts`.
 
-```tsx
-<div className="flex flex-col gap-1.5 px-3 py-2.5 rounded-xl bg-violet-50">
-  <p className="text-xs font-inter text-gray-700 leading-snug mb-1">
-    Choose a session to apply these notes to:
-  </p>
-  {/* New session button */}
-  <button className="flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-inter font-semibold transition-colors text-left text-indigo-600 hover:bg-indigo-50">
-    <Plus className="h-3.5 w-3.5 shrink-0" />
-    New session
-  </button>
-  {/* Selected state */}
-  <button className="... text-indigo-700 bg-indigo-100">
-    <Check className="h-3.5 w-3.5 shrink-0" />
-    New session
-  </button>
-  {/* Existing session row */}
-  <button className="flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-inter text-zinc-600 hover:bg-violet-100 transition-colors text-left">
-    <CalendarDays className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-    <span className="truncate">{dateLabel} — {title}</span>
-  </button>
-</div>
-```
+**Nothing chosen: the picker** (`session-picker-banner`)
 
-- **Container:** `bg-violet-50 rounded-xl` — tonal match to the Atelier violet theme.
-- **Instruction text:** `text-xs font-inter text-gray-700` — minimum for WCAG AA at 12px on `bg-violet-50`.
-- **New session / unselected:** `text-indigo-600 hover:bg-indigo-50`.
-- **Selected state:** `text-indigo-700 bg-indigo-100` + Check icon replaces Plus.
-- **Existing session rows:** ghost style `text-zinc-600 hover:bg-violet-100` to stay within the violet container theme.
-- No selected/active state defined for existing session rows — clicking immediately applies and dismisses the picker.
+- Container `bg-violet-50 rounded-xl px-3 py-2.5`, instruction in `text-xs text-gray-700` (minimum for WCAG AA at 12px on `bg-violet-50`).
+- "New session · Mon, Dec 21" first, `text-indigo-600 hover:bg-indigo-50` with Plus. The date is the one the session will be created with: the note's, or today.
+- Then the three sessions closest to that date, closest first, `text-zinc-600 hover:bg-violet-100` with CalendarDays. Today's has a "Today" pill (`bg-violet-100 text-violet-700`).
+- Label: weekday, date and title. Without a title, or titled just "Session": "Untitled session".
+- Nothing is preselected. Apply stays disabled until the teacher picks.
+- Loading, failed (with "Try again") and empty each have one line of text. "New session" is available in all of them.
 
-Reference implementation: `AtelierAssistantPanel.tsx` `session-picker-banner` test id.
+**Chosen: the target line** (`session-target`)
+
+- "Applying to: **Mon, Dec 21 · Title**", at most two lines, full text in `title`.
+- **Change** brings the picker back; proposals and edits are kept. It is absent when the session page is open (the page is the choice), and from the first applied card on.
+
+**Old values.** Once an existing session is the target, each card whose field already has text shows ~~old~~ → new. Topic tags are shown as text, never as JSON. An applied card keeps the text it replaced.
+
+**No student or group on the page:** one sentence, no buttons.
 
 ### 11.20 GroupAvatarCluster
 

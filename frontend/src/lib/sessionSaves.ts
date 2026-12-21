@@ -15,7 +15,11 @@ interface AssistantSave {
   /** The session the page knew before this save, if it had loaded one. */
   before: SessionLog | undefined
   updated: SessionLog
+  savedAt: number
 }
+
+/** Time for the page to show a value the assistant saved. Until then its form still holds the old one. */
+const SHOWN_AFTER_MS = 1000
 
 interface SessionSaves {
   tail: Promise<unknown>
@@ -52,14 +56,15 @@ export function saveAssistantField(
     const updated = await patch()
     // A reload still in flight is older than this response
     await client.cancelQueries({ queryKey })
-    saves.byAssistant.push({ field: field as AssistantField, before, updated })
+    saves.byAssistant.push({ field: field as AssistantField, before, updated, savedAt: Date.now() })
     client.setQueryData<SessionLog>(queryKey, updated)
   })
 }
 
-/** Marks the moment a page read its form; pass it to `savePageForm`. */
+/** How many assistant saves a form read now is sure to show; pass it to `savePageForm`. */
 export function assistantSaveCount(client: QueryClient, sessionId: string): number {
-  return savesOf(client, sessionId).byAssistant.length
+  const shownBefore = Date.now() - SHOWN_AFTER_MS
+  return savesOf(client, sessionId).byAssistant.filter(s => s.savedAt <= shownBefore).length
 }
 
 /** Saves a page's whole form, as it was when `assistantSaveCount` returned `readAt`. */
