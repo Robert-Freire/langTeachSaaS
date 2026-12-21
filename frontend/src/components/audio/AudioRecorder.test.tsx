@@ -294,4 +294,54 @@ describe('AudioRecorder', () => {
       expect(voiceNotesApi.uploadVoiceNote).toHaveBeenCalledTimes(1)
     })
   })
+
+  async function failMicUpload() {
+    mockGetUserMedia.mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] })
+    vi.mocked(voiceNotesApi.uploadVoiceNote).mockRejectedValueOnce(new Error('offline'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await act(async () => fireEvent.click(screen.getByTestId('record-button')))
+    await act(async () => fireEvent.click(await screen.findByTestId('stop-button')))
+    await screen.findByTestId('retry-button')
+  }
+  const uploads = () => vi.mocked(voiceNotesApi.uploadVoiceNote).mock.calls.map(([file]) => file)
+
+  it('Try again resends the same audio after a failed upload, and reports each state', async () => {
+    const states: string[] = []
+    render(<AudioRecorder onVoiceNote={vi.fn()} onStateChange={(s) => states.push(s)} />)
+    await failMicUpload()
+    await act(async () => fireEvent.click(screen.getByTestId('retry-button')))
+    await screen.findByTestId('record-again-button')
+    expect(uploads()).toHaveLength(2)
+    expect(uploads()[1]).toBe(uploads()[0])
+    expect(states).toEqual(['idle', 'recording', 'uploading', 'error', 'uploading', 'done'])
+  })
+
+  it('Record again keeps the failed audio until a new recording really starts', async () => {
+    render(<AudioRecorder onVoiceNote={vi.fn()} />)
+    await failMicUpload()
+    mockGetUserMedia.mockRejectedValueOnce(new Error('Permission denied'))
+    await act(async () => fireEvent.click(screen.getByTestId('replace-recording-button')))
+    expect(screen.getByTestId('retry-button')).toBeInTheDocument()
+
+    await act(async () => fireEvent.click(screen.getByTestId('replace-recording-button')))
+    expect(screen.queryByTestId('retry-button')).not.toBeInTheDocument()
+    await act(async () => fireEvent.click(screen.getByTestId('stop-button')))
+    await screen.findByTestId('record-again-button')
+    expect(uploads()[1]).not.toBe(uploads()[0])
+  })
+
+  it('offers another file when a chosen file fails to upload', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(voiceNotesApi.uploadVoiceNote).mockRejectedValueOnce(new Error('too large'))
+    render(<AudioRecorder onVoiceNote={vi.fn()} />)
+    const input = screen.getByTestId('audio-file-input')
+    const choose = (name: string) => act(async () => {
+      fireEvent.change(input, { target: { files: [new File(['x'], name, { type: 'audio/webm' })] } })
+    })
+    await choose('one.webm')
+    expect(await screen.findByTestId('replace-recording-button')).toHaveTextContent('Choose another file')
+    await choose('two.webm')
+    await screen.findByTestId('record-again-button')
+    expect(uploads().map(f => f.name)).toEqual(['one.webm', 'two.webm'])
+  })
 })

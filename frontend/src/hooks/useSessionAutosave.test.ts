@@ -258,4 +258,14 @@ describe('useSessionAutosave', () => {
       expect(cancelSpy).toHaveBeenCalledWith({ queryKey: ['session', 'stu-1', 'existing-ses-id'] })
     })
   })
+
+  it('isOwnSave recognises every version this page saved, and no other', async () => {
+    mockUpdateSession
+      .mockResolvedValueOnce(makeSessionLog({ updatedAt: 'first' }))
+      .mockResolvedValueOnce(makeSessionLog({ updatedAt: 'second' }))
+    const { result } = renderHook(() => useSessionAutosave('stu-1', makeGetFormDataRef(), 'ses-1'), { wrapper: makeWrapper() })
+    await act(async () => { await result.current.saveNow() })
+    await act(async () => { await result.current.saveNow() })
+    expect(['first', 'second', 'assistant'].map(result.current.isOwnSave)).toEqual([true, true, false])
+  })
 })

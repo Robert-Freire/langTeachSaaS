@@ -4,6 +4,8 @@ import { vi, describe, it, expect, beforeEach } from 'vitest'
 import { MemoryRouter, createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import AppShell from './AppShell'
+import { RecordingGuardContext } from '@/contexts/recordingGuardContext'
+import type { RecordingPhase } from '@/lib/recordingPhase'
 
 vi.mock('../api/assistant', () => ({
   proposeAssistant: vi.fn().mockResolvedValue({ proposals: [] }),
@@ -11,12 +13,22 @@ vi.mock('../api/assistant', () => ({
   applySessionProposal: vi.fn().mockResolvedValue(undefined),
   applyTodoProposal: vi.fn().mockResolvedValue(undefined),
 }))
-import { proposeAssistant } from '../api/assistant'
+import { applySessionProposal, proposeAssistant } from '../api/assistant'
 const mockPropose = proposeAssistant as ReturnType<typeof vi.fn>
 
 const mockLogout = vi.fn()
 vi.mock('../api/students', () => ({
   getStudent: vi.fn().mockResolvedValue({ id: '123', name: 'Ana García' }),
+}))
+
+vi.mock('../api/sessionLogs', async importOriginal => ({
+  ...await importOriginal<typeof import('../api/sessionLogs')>(),
+  listSessions: vi.fn(async () => [{ id: 's9', title: 'Elegida', sessionDate: '2026-05-01', topicTags: '[]' }]),
+  getSession: vi.fn(async (_: string, id: string) => ({ id, title: `Title ${id}`, sessionDate: '2026-05-01', topicTags: '[]' })),
+}))
+vi.mock('../api/groups', () => ({
+  getGroupSession: vi.fn(async () => ({ id: 'gs1', title: 'Del grupo', sessionDate: '2026-05-01', topicTags: '[]' })),
+  listGroupSessions: vi.fn(async () => []),
 }))
 
 vi.mock('@auth0/auth0-react', () => ({
@@ -64,6 +76,58 @@ function renderShellWithRouter(initialPath: string) {
 describe('AppShell', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  async function openWithSessionNote(path: string) {
+    const user = userEvent.setup()
+    mockPropose.mockResolvedValueOnce({ proposals: [
+      { id: 'p1', type: 'session', field: 'homeworkAssigned', label: 'Homework', oldValue: null, newValue: 'Leer', payload: null },
+    ] })
+    const { router } = renderShellWithRouter(path)
+    await user.click(screen.getByTestId('open-assistant-btn'))
+    await user.type(await screen.findByTestId('assistant-input'), 'text{Enter}')
+    await screen.findByTestId('proposal-card-p1')
+    return { user, router }
+  }
+
+  it('an open group session is the target of the notes', async () => {
+    await openWithSessionNote('/groups/g1/sessions/gs1/edit')
+    await waitFor(() => expect(screen.getByTestId('session-target-name')).toHaveTextContent('Del grupo'))
+    expect(screen.queryByTestId('session-target-change')).not.toBeInTheDocument()
+  })
+
+  it('a session picked on one page is forgotten on the next, and the open page always wins', async () => {
+    const { user, router } = await openWithSessionNote('/students/123')
+    await user.click(await screen.findByTestId('session-picker-row-s9'))
+    expect(screen.getByTestId('session-target-change')).toBeInTheDocument()
+
+    await act(async () => { await router.navigate('/students/123/sessions/s1/edit') })
+    await waitFor(() => expect(screen.getByTestId('session-target-name')).toHaveTextContent('Title s1'))
+    await act(async () => { await router.navigate('/students/456') })
+    expect(screen.getByTestId('session-picker-banner')).toBeInTheDocument()
+    expect(screen.getByTestId('apply-all-btn')).toBeDisabled()
+  })
+
+  it.each([
+    ['stays', '/students/123', '/students/123/sessions/s1/edit'],
+    ['has moved to a group', '/groups/g1', '/groups/g1'],
+  ])('opens the changed session only if the teacher %s', async (_, currentPath, expectedPath) => {
+    const user = userEvent.setup()
+    mockPropose.mockResolvedValueOnce({ proposals: [
+      { id: 'p1', type: 'session', field: 'title', label: 'Title', oldValue: null, newValue: 'New title', payload: null },
+    ] })
+    let finish!: (session: unknown) => void
+    vi.mocked(applySessionProposal).mockReturnValueOnce(new Promise(r => { finish = r as typeof finish }))
+    const { router } = renderShellWithRouter('/students/123/sessions/s1/edit')
+    await user.click(screen.getByTestId('open-assistant-btn'))
+    await user.type(await screen.findByTestId('assistant-input'), 'text{Enter}')
+    await waitFor(() => expect(screen.getByTestId('apply-all-btn')).toBeEnabled())
+    await user.click(screen.getByTestId('apply-all-btn'))
+    await waitFor(() => expect(applySessionProposal).toHaveBeenCalled())
+
+    await act(async () => { await router.navigate(currentPath) })
+    await act(async () => { finish({ id: 's1', title: 'New title', sessionDate: '2026-05-01', topicTags: '[]' }); await new Promise(r => setTimeout(r, 20)) })
+    expect(router.state.location.pathname).toBe(expectedPath)
   })
 
   it('renders the hamburger button for mobile', () => {
@@ -493,5 +557,37 @@ describe('AppShell', () => {
     const reopenBtn = document.querySelector('[data-testid="open-assistant-btn"]') as HTMLElement
     await user.click(reopenBtn)
     expect(screen.getByTestId('assistant-empty-state')).toBeInTheDocument()
+  })
+})
+
+describe('AppShell while a session is being recorded', () => {
+  function renderWithPhase(phase: RecordingPhase) {
+    const requestLeave = vi.fn()
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <RecordingGuardContext.Provider value={{ phase, setPhase: vi.fn(), requestLeave }}>
+          <MemoryRouter initialEntries={['/students/123/log-session']}><AppShell /></MemoryRouter>
+        </RecordingGuardContext.Provider>
+      </QueryClientProvider>
+    )
+    return requestLeave
+  }
+
+  beforeEach(() => vi.clearAllMocks())
+
+  it.each(['recording', 'processing'] as const)('disables the assistant while %s', async (phase) => {
+    renderWithPhase(phase)
+    const button = screen.getByTestId('open-assistant-btn')
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(button)
+    await userEvent.keyboard('{Control>}k{/Control}')
+    expect(screen.queryByTestId('assistant-panel')).not.toBeInTheDocument()
+  })
+
+  it('routes logout through the recording question', async () => {
+    const requestLeave = renderWithPhase('recording')
+    await userEvent.click(screen.getByRole('button', { name: /log out/i }))
+    expect(mockLogout).not.toHaveBeenCalled()
+    expect(requestLeave).toHaveBeenCalledWith(expect.any(Function), { unloadsPage: true })
   })
 })

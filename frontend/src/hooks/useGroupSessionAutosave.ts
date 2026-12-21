@@ -3,12 +3,15 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type CreateSessionLogRequest, type SessionLog } from '../api/sessionLogs'
 import { createGroupSession, updateGroupSession } from '../api/groups'
 import { type SaveStatus, DEBOUNCE_MS, IDLE_RESET_MS, RETRY_DELAY_MS, MAX_RETRIES } from '../lib/autosaveConstants'
+import { assistantSaveCount, savePageForm } from '../lib/sessionSaves'
 
 interface UseGroupSessionAutosaveResult {
   status: SaveStatus
   sessionId: string | null
   lastSavedAt: string | null
   scheduleTextSave: () => void
+  /** True if this server version of the session came from one of this page's own saves. */
+  isOwnSave: (updatedAt: string) => boolean
   saveNow: (override?: Partial<CreateSessionLogRequest>) => Promise<string | null>
 }
 
@@ -25,6 +28,7 @@ export function useGroupSessionAutosave(
   const sessionIdRef = useRef<string | null>(initialSessionId ?? null)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const ownSavesRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
     if (initialSessionId && !sessionIdRef.current) {
@@ -35,19 +39,24 @@ export function useGroupSessionAutosave(
   }, [initialSessionId])
 
   const mutation = useMutation({
-    mutationFn: async ({ reqGroupId, data }: { reqGroupId: string; data: CreateSessionLogRequest }): Promise<SessionLog> => {
+    mutationFn: async ({ reqGroupId, data, readAt }: { reqGroupId: string; data: CreateSessionLogRequest; readAt: number }): Promise<SessionLog> => {
       if (!sessionIdRef.current) {
         const created = await createGroupSession(reqGroupId, data)
         sessionIdRef.current = created.id
         setSessionId(created.id)
         return created
       }
-      return updateGroupSession(reqGroupId, sessionIdRef.current, data)
+      const id = sessionIdRef.current
+      return savePageForm(queryClient, id, data, readAt, form => updateGroupSession(reqGroupId, id, form))
     },
     retry: MAX_RETRIES,
     retryDelay: RETRY_DELAY_MS,
     onSuccess: (updated) => {
+      // Recorded before the cache write, so the page can recognise its own save coming back
+      ownSavesRef.current.add(updated.updatedAt)
       if (groupId) {
+        // The page compares later server versions with this one to see what the teacher changed
+        queryClient.setQueryData<SessionLog>(['group-session', groupId, updated.id], updated)
         queryClient.setQueryData<SessionLog[]>(['group-sessions', groupId], (list) =>
           list
             ? list.some(s => s.id === updated.id)
@@ -87,13 +96,14 @@ export function useGroupSessionAutosave(
     const baseData = getFormData.current?.()
     if (!baseData) return null
     const data = override ? { ...baseData, ...override } : baseData
+    const readAt = sessionIdRef.current ? assistantSaveCount(queryClient, sessionIdRef.current) : 0
     try {
       // Cancel any in-flight GET for this session so a late refetch response
       // doesn't overwrite the optimistic cache update made in onSuccess.
       if (sessionIdRef.current) {
         await queryClient.cancelQueries({ queryKey: ['group-session', groupId, sessionIdRef.current] })
       }
-      const result = await mutateAsync({ reqGroupId: groupId, data })
+      const result = await mutateAsync({ reqGroupId: groupId, data, readAt })
       return result.id
     } catch {
       return null
@@ -112,5 +122,7 @@ export function useGroupSessionAutosave(
     return doSave(override)
   }, [groupId, doSave])
 
-  return { status, sessionId, lastSavedAt, scheduleTextSave, saveNow }
+  const isOwnSave = useCallback((updatedAt: string) => ownSavesRef.current.has(updatedAt), [])
+
+  return { status, sessionId, lastSavedAt, scheduleTextSave, saveNow, isOwnSave }
 }

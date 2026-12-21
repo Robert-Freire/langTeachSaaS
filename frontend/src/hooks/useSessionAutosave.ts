@@ -2,6 +2,7 @@ import { useRef, useState, useCallback, useEffect } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { createSession, updateSession, type CreateSessionLogRequest, type SessionLog } from '../api/sessionLogs'
 import { type SaveStatus, DEBOUNCE_MS, IDLE_RESET_MS, RETRY_DELAY_MS, MAX_RETRIES } from '../lib/autosaveConstants'
+import { assistantSaveCount, savePageForm } from '../lib/sessionSaves'
 
 interface UseSessionAutosaveResult {
   status: SaveStatus
@@ -13,6 +14,8 @@ interface UseSessionAutosaveResult {
    * Reads form state from `getFormData.current()` at save time.
    */
   scheduleTextSave: () => void
+  /** True if this server version of the session came from one of this page's own saves. */
+  isOwnSave: (updatedAt: string) => boolean
   /**
    * Fire a save immediately, bypassing the debounce.
    * Pass `override` to merge extra fields on top of what `getFormData.current()` returns.
@@ -48,6 +51,7 @@ export function useSessionAutosave(
   const sessionIdRef = useRef<string | null>(initialSessionId ?? null)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const ownSavesRef = useRef<Set<string>>(new Set())
 
   // Seed session ID for edit mode once it becomes available (initialSessionId
   // may arrive after mount when the page fetches session data asynchronously).
@@ -60,18 +64,21 @@ export function useSessionAutosave(
   }, [initialSessionId])
 
   const mutation = useMutation({
-    mutationFn: async ({ reqStudentId, data }: { reqStudentId: string; data: CreateSessionLogRequest }): Promise<SessionLog> => {
+    mutationFn: async ({ reqStudentId, data, readAt }: { reqStudentId: string; data: CreateSessionLogRequest; readAt: number }): Promise<SessionLog> => {
       if (!sessionIdRef.current) {
         const created = await createSession(reqStudentId, data)
         sessionIdRef.current = created.id
         setSessionId(created.id)
         return created
       }
-      return updateSession(reqStudentId, sessionIdRef.current, data)
+      const id = sessionIdRef.current
+      return savePageForm(queryClient, id, data, readAt, form => updateSession(reqStudentId, id, form))
     },
     retry: MAX_RETRIES,
     retryDelay: RETRY_DELAY_MS,
     onSuccess: (updated) => {
+      // Recorded before the cache write, so the page can recognise its own save coming back
+      ownSavesRef.current.add(updated.updatedAt)
       // Keep RQ cache in sync with the authoritative server response so that
       // navigating away and back (or any other consumer of these keys) sees
       // fresh data without an extra refetch. Without this, clicking back +
@@ -115,6 +122,7 @@ export function useSessionAutosave(
     const baseData = getFormData.current?.()
     if (!baseData) return null
     const data = override ? { ...baseData, ...override } : baseData
+    const readAt = sessionIdRef.current ? assistantSaveCount(queryClient, sessionIdRef.current) : 0
     try {
       // Cancel any in-flight GET for this session so that a late refetch response
       // doesn't overwrite the optimistic cache update we're about to make in onSuccess.
@@ -123,7 +131,7 @@ export function useSessionAutosave(
       if (sessionIdRef.current) {
         await queryClient.cancelQueries({ queryKey: ['session', studentId, sessionIdRef.current] })
       }
-      const result = await mutateAsync({ reqStudentId: studentId, data })
+      const result = await mutateAsync({ reqStudentId: studentId, data, readAt })
       return result.id
     } catch {
       return null
@@ -142,5 +150,7 @@ export function useSessionAutosave(
     return doSave(override)
   }, [studentId, doSave])
 
-  return { status, sessionId, lastSavedAt, scheduleTextSave, saveNow }
+  const isOwnSave = useCallback((updatedAt: string) => ownSavesRef.current.has(updatedAt), [])
+
+  return { status, sessionId, lastSavedAt, scheduleTextSave, saveNow, isOwnSave }
 }

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -28,7 +28,10 @@ import { suggestTopicTags } from '@/lib/suggestTopicTags'
 import { formatDate as formatDateUtil, formatDateTime as formatDateTimeUtil, relativeTime, todayLocalDateStr } from '@/utils/formatDate'
 import { getInitials } from '@/utils/nameUtils'
 import { useSessionAutosave } from '@/hooks/useSessionAutosave'
+import { useAssistantFieldSync } from '@/hooks/useAssistantFieldSync'
+import { useSessionRecordingGuard } from '@/hooks/useSessionRecordingGuard'
 import { logger } from '@/lib/logger'
+import { durationFromForm, durationToForm } from '@/lib/sessionDuration'
 import { HOMEWORK_STATUS_PILL_OPTIONS } from '@/utils/homeworkStatusUtils'
 import { CEFR_LEVELS } from '@/lib/cefr-colors'
 
@@ -156,6 +159,11 @@ export default function LogSession() {
   const [rawExtractionJson, setRawExtractionJson] = useState<string | undefined>()
   const [sessionTitle, setSessionTitle] = useState<string | undefined>()
   const [isExtracting, setIsExtracting] = useState(false)
+  // While a recording is on or being processed the page is locked; until it is saved, leaving asks first
+  const {
+    busy: recordingBusy, atRisk: recordingAtRisk, statusText: recordingStatus,
+    onRecorderStateChange, requestLeave,
+  } = useSessionRecordingGuard(isExtracting)
   const [extractionError, setExtractionError] = useState<string | null>(null)
 
   // Voice extraction: pulse (one-shot, transient) + persistent marker until first edit / undo / next extraction
@@ -197,14 +205,6 @@ export default function LogSession() {
   // the same session does not wipe the teacher's in-progress edits, but navigation
   // to a different session will re-initialize correctly.
   const initializedForIdRef = useRef<string | null>(null)
-  // Tracks the last values received from the server for the 4 Atelier-patchable fields.
-  // Used by the post-init sync effect to distinguish "user edited" from "server updated".
-  const lastServerValuesRef = useRef<{
-    title: string | undefined
-    actualContent: string
-    generalNotes: string
-    homeworkAssigned: string
-  } | null>(null)
   // Create mode: track whether we've pre-populated actualContent from plannedForToday
   const [didInitContent, setDidInitContent] = useState(false)
 
@@ -284,17 +284,9 @@ export default function LogSession() {
     setReassessmentLevel(editSession.levelReassessmentLevel ?? '')
     setSelectedLessonId(editSession.linkedLessonId ?? '')
     setSessionTitle(editSession.title ?? undefined)
-    const dur = editSession.duration
-    if (dur === null || dur === undefined) {
-      setDurationChoice('other')
-      setDurationOther('')
-    } else if ([25, 30, 45, 50, 60, 90].includes(dur)) {
-      setDurationChoice(String(dur))
-      setDurationOther('')
-    } else {
-      setDurationChoice('other')
-      setDurationOther(String(dur))
-    }
+    const duration = durationToForm(editSession.duration)
+    setDurationChoice(duration.choice)
+    setDurationOther(duration.other)
     try {
       const pairs = JSON.parse(editSession.mentionedDifficultyPairs || '[]') as { Competency: string; Subcategory: string }[]
       setMentionedDifficultyKeys(new Set(pairs.map(p => `${p.Competency}|${p.Subcategory}`)))
@@ -303,38 +295,8 @@ export default function LogSession() {
       const parsed = JSON.parse(editSession.suggestedDifficulties || '[]') as unknown[]
       setSuggestedDifficulties(Array.isArray(parsed) ? parsed.filter(isSuggestedDifficulty) : [])
     } catch { setSuggestedDifficulties([]) }
-    lastServerValuesRef.current = {
-      title: editSession.title ?? undefined,
-      actualContent: editSession.actualContent ?? '',
-      generalNotes: editSession.generalNotes ?? '',
-      homeworkAssigned: editSession.homeworkAssigned ?? '',
-    }
     initializedForIdRef.current = editSession.id
   }, [editSession])
-  /* eslint-enable react-hooks/set-state-in-effect */
-
-  // Post-init sync: when the Atelier Assistant applies a proposal the server is PATCHed and
-  // the ['session', id, sessionId] query is invalidated. On refetch editSession changes, but
-  // the init effect above won't re-run (initializedForIdRef guard). This effect syncs the 4
-  // patchable fields back to local state for any field the teacher hasn't manually edited.
-  /* eslint-disable react-hooks/set-state-in-effect */
-  useEffect(() => {
-    if (!editSession) return
-    if (initializedForIdRef.current !== editSession.id) return
-    const prev = lastServerValuesRef.current
-    if (!prev) return
-    const nextTitle = editSession.title ?? undefined
-    const nextActualContent = editSession.actualContent ?? ''
-    const nextGeneralNotes = editSession.generalNotes ?? ''
-    const nextHomeworkAssigned = editSession.homeworkAssigned ?? ''
-    // Each field: only sync if local value matches last server value (user hasn't dirtied it)
-    if (sessionTitle === prev.title && nextTitle !== prev.title) setSessionTitle(nextTitle)
-    if (actualContent === prev.actualContent && nextActualContent !== prev.actualContent) setActualContent(nextActualContent)
-    if (generalNotes === prev.generalNotes && nextGeneralNotes !== prev.generalNotes) setGeneralNotes(nextGeneralNotes)
-    if (homeworkAssigned === prev.homeworkAssigned && nextHomeworkAssigned !== prev.homeworkAssigned) setHomeworkAssigned(nextHomeworkAssigned)
-    lastServerValuesRef.current = { title: nextTitle, actualContent: nextActualContent, generalNotes: nextGeneralNotes, homeworkAssigned: nextHomeworkAssigned }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editSession]) // intentionally reads local state without declaring as deps; re-running on field changes would clobber user edits
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // Keep durationChoiceRef current so async extraction callbacks read the latest value, not a stale closure
@@ -361,9 +323,7 @@ export default function LogSession() {
   const getFormDataRef = useRef<(() => CreateSessionLogRequest) | null>(null)
 
   useEffect(() => {
-    const dur = durationChoice === 'other'
-      ? (parseInt(durationOther, 10) || null)
-      : parseInt(durationChoice, 10)
+    const dur = durationFromForm(durationChoice, durationOther)
 
     const mentionedPairs = activeDifficulties
       .filter(d => mentionedDifficultyKeys.has(`${d.competency}|${d.subcategory}`))
@@ -401,10 +361,32 @@ export default function LogSession() {
 
   // Disable autosave in edit mode until the session data has loaded (prevents spurious createSession calls)
   const autosaveStudentId = isEditMode ? (editSession ? id : undefined) : id
-  const { status: saveStatus, sessionId: autosavedSessionId, lastSavedAt, scheduleTextSave, saveNow } = useSessionAutosave(
+  const { status: saveStatus, sessionId: autosavedSessionId, lastSavedAt, scheduleTextSave, saveNow, isOwnSave } = useSessionAutosave(
     autosaveStudentId,
     getFormDataRef,
     isEditMode ? editSession?.id : undefined,
+  )
+
+  useAssistantFieldSync(
+    editSession,
+    {
+      title: sessionTitle ?? '', actualContent, generalNotes, homeworkAssigned, nextSessionTopics,
+      duration: durationFromForm(durationChoice, durationOther), topicTags,
+    },
+    {
+      title: setSessionTitle,
+      actualContent: setActualContent,
+      generalNotes: setGeneralNotes,
+      homeworkAssigned: setHomeworkAssigned,
+      nextSessionTopics: setNextSessionTopics,
+      duration: minutes => {
+        const duration = durationToForm(minutes)
+        setDurationChoice(duration.choice)
+        setDurationOther(duration.other)
+      },
+      topicTags: setTopicTags,
+    },
+    isOwnSave,
   )
 
   useEffect(() => () => {
@@ -443,6 +425,19 @@ export default function LogSession() {
   }
 
   const doneNavTarget = isEditMode ? `/students/${id}?tab=sessions` : `/students/${id}`
+
+  function requestDone() {
+    requestLeave(handleDone)
+  }
+
+  function requestBack() {
+    if (!recordingAtRisk) {
+      void handleBack()
+      return
+    }
+    // The recording question replaces the discard bar: one question is enough.
+    requestLeave(isEditMode ? handleBack : () => navigate(doneNavTarget))
+  }
 
   async function handleBack() {
     if (isEditMode) {
@@ -601,17 +596,19 @@ export default function LogSession() {
     setNewFollowups(prev => prev.filter((_, i) => i !== idx))
   }
 
+  const doneBusy = isDone || saveStatus === 'saving'
+
   // Ctrl+Enter / Cmd+Enter keyboard shortcut for Done
-  useEffect(() => {
+  useLayoutEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !doneBusy) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !doneBusy && !recordingBusy) {
         e.preventDefault()
-        void handleDone()
+        requestDone()
       }
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }) // intentionally no deps: reads doneBusy/handleDone from closure each render
+  }) // intentionally no deps: reads the busy flags and requestDone from closure each render
 
   // Scroll gradient: observe sentinel at bottom of left panel
   // Depends on loading state so the observer attaches after early-return skeleton is replaced by the real DOM
@@ -675,8 +672,6 @@ export default function LogSession() {
     const db = getDaysRemaining(b.targetDate) ?? Infinity
     return da - db
   })
-
-  const doneBusy = isDone || saveStatus === 'saving'
 
   return (
     <div className="flex h-full min-h-0" data-testid="log-session-page">
@@ -764,10 +759,11 @@ export default function LogSession() {
                   <button
                     type="button"
                     onClick={() => toggleTodo(todo.id)}
+                    disabled={recordingBusy}
                     aria-label={checkedTodoIds.has(todo.id) ? 'Mark uncovered' : 'Mark covered'}
                     aria-pressed={checkedTodoIds.has(todo.id)}
                     data-testid="teaching-todo-toggle"
-                    className={`mt-0.5 shrink-0 w-4 h-4 rounded border-2 flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
+                    className={`mt-0.5 shrink-0 w-4 h-4 rounded border-2 flex items-center justify-center transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
                       checkedTodoIds.has(todo.id)
                         ? 'bg-green-500 border-green-500'
                         : 'border-indigo-400 hover:border-indigo-600'
@@ -801,10 +797,11 @@ export default function LogSession() {
                   <button
                     type="button"
                     onClick={() => toggleFollowup(f.id)}
+                    disabled={recordingBusy}
                     aria-label={checkedFollowupIds.has(f.id) ? 'Mark pending' : 'Mark done'}
                     aria-pressed={checkedFollowupIds.has(f.id)}
                     data-testid="followup-toggle"
-                    className={`mt-0.5 shrink-0 w-3 h-3 rounded-full border-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
+                    className={`mt-0.5 shrink-0 w-3 h-3 rounded-full border-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
                       checkedFollowupIds.has(f.id)
                         ? 'bg-emerald-500 border-emerald-500'
                         : 'border-amber-400 bg-amber-100 hover:bg-amber-500'
@@ -902,10 +899,11 @@ export default function LogSession() {
                     <button
                       type="button"
                       onClick={() => toggleDifficulty(key)}
+                      disabled={recordingBusy}
                       aria-label={mentionedDifficultyKeys.has(key) ? 'Mark unmentioned' : 'Mark mentioned'}
                       aria-pressed={mentionedDifficultyKeys.has(key)}
                       data-testid="difficulty-toggle"
-                      className={`mt-0.5 shrink-0 w-3 h-3 rounded-full border-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
+                      className={`mt-0.5 shrink-0 w-3 h-3 rounded-full border-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
                         mentionedDifficultyKeys.has(key)
                           ? 'bg-emerald-500 border-emerald-500'
                           : 'border-amber-400 bg-amber-100 hover:bg-amber-500'
@@ -958,7 +956,7 @@ export default function LogSession() {
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={handleBack}
+              onClick={requestBack}
               disabled={doneBusy}
               className="p-1.5 rounded-lg text-zinc-400 hover:text-[#1A1B22] hover:bg-[#F4F2FD] transition-colors disabled:opacity-40"
               aria-label="Back to student"
@@ -986,13 +984,16 @@ export default function LogSession() {
               )}
             </span>
 
-            <div className="ml-auto">
+            <div className="ml-auto flex items-center gap-3">
+              <span role="status" className="text-xs text-zinc-500 text-right" data-testid="recording-status">
+                {recordingStatus}
+              </span>
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={handleDone}
-                disabled={doneBusy}
+                onClick={requestDone}
+                disabled={doneBusy || recordingBusy}
                 data-testid="done-btn"
               >
                 {isDone ? 'Saving...' : 'Done'}
@@ -1049,6 +1050,7 @@ export default function LogSession() {
                 size="sm"
                 variant="ghost"
                 onClick={handleUndoExtraction}
+                disabled={recordingBusy}
                 className="text-indigo-700 hover:text-indigo-900 hover:bg-indigo-100 shrink-0 h-7 px-2"
                 data-testid="undo-extraction-btn"
               >
@@ -1073,15 +1075,18 @@ export default function LogSession() {
 
           {/* Voice recorder: primary alternative to filling the entire form manually */}
           <div
-            className="flex items-center gap-3 rounded-xl px-4 py-3"
+            className="flex flex-wrap items-center gap-3 rounded-xl px-4 py-3"
             style={{ background: '#EEF0FD' }}
             data-testid="voice-recorder-section"
           >
-            <div className="flex-1 min-w-0">
+            <div className="flex-1 min-w-[min(14rem,100%)]">
               <p className="text-sm font-medium text-indigo-800">Record your session</p>
               <p className="text-xs text-indigo-600/70">Speak freely. The recording will be transcribed and used to fill in all the fields below.</p>
             </div>
             <AudioRecorder
+              onStateChange={onRecorderStateChange}
+              // One recording at a time: a second one would unlock the page when the first analysis ends
+              disabled={isExtracting}
               onVoiceNote={(note) => {
                 setVoiceNoteId(note.id)
                 setExtractionError(null)
@@ -1253,6 +1258,11 @@ export default function LogSession() {
             <p className="px-1 text-xs text-red-500" data-testid="extraction-error">{extractionError}</p>
           )}
 
+          <fieldset
+            disabled={recordingBusy}
+            className="min-w-0 space-y-6 transition-opacity disabled:opacity-60"
+            data-testid="session-fields"
+          >
           {/* ── Compact metadata bar: 2x2 grid ── */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl px-4 py-3" style={{ background: '#F4F2FD' }}>
             {/* Date */}
@@ -1779,6 +1789,8 @@ export default function LogSession() {
               </div>
             </div>
           )}
+
+          </fieldset>
 
           {/* Done error */}
           {doneError && (

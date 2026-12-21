@@ -15,8 +15,11 @@ import {
 // Re-export so consumers don't need to import from api/assistant directly
 export type { NewSessionData, NewStudentData }
 import { createStudent } from '../api/students'
-import { createSession } from '../api/sessionLogs'
+import { createSession, type SessionLog } from '../api/sessionLogs'
 import { createGroupSession } from '../api/groups'
+import { saveAssistantField } from '../lib/sessionSaves'
+import { savedFieldValue, sessionListQueryKey, sessionQueryKey, type SessionOwner } from '../lib/sessionTarget'
+import { todayLocalDateStr } from '../utils/formatDate'
 import { normalizeLanguage, normalizeLanguages } from '../lib/extractionNormalizer'
 
 export type ProposalStatus = 'proposed' | 'applying' | 'applied' | 'dismissed' | 'error'
@@ -31,6 +34,8 @@ export interface AtelierAssistantState {
   transcription: string | null
   processing: boolean
   proposals: ProposalWithStatus[]
+  /** When a new session will be created: the date in the note, or today. */
+  newSessionDate: string
 }
 
 export interface AtelierAssistantActions {
@@ -45,28 +50,45 @@ export interface AtelierAssistantActions {
   onEditPayload: (id: string, payload: NewStudentData | NewSessionData | Record<string, unknown>) => void
 }
 
+interface SessionOptions {
+  /** The session whose page is open; unlike a picked one, it cannot change under the proposals. */
+  openSessionId?: string | null
+  /** The 'new' session now exists. */
+  onSessionCreated?: (sessionId: string) => void
+}
+
+const ownerKey = ({ studentId, groupId }: SessionOwner) => sessionListQueryKey({ studentId, groupId }).join('/')
+
+/** `sessionId` is the session the notes go to: an existing one, 'new', or null while none is chosen. */
 export function useAtelierAssistant(
   studentId: string | null,
   sessionId: string | null,
   onAfterSessionApply?: (sessionId: string) => void,
   groupId?: string | null,
+  { openSessionId, onSessionCreated }: SessionOptions = {},
 ): AtelierAssistantState & AtelierAssistantActions {
   const queryClient = useQueryClient()
   const [transcription, setTranscription] = useState<string | null>(null)
   const [processing, setProcessing] = useState(false)
   const [proposals, setProposals] = useState<ProposalWithStatus[]>([])
   const undoTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
-  const applyingIdsRef = useRef<Set<string>>(new Set())
+  const applyingRef = useRef<Map<string, Promise<string | null>>>(new Map())
   const generationRef = useRef(0)
   // Ref keeps apply/applyAll free of stale closure on proposals
   const proposalsRef = useRef<ProposalWithStatus[]>([])
   useEffect(() => { proposalsRef.current = proposals }, [proposals])
-  // Tracks the session created when sessionId === 'new', so applyAll reuses one session
-  const newlyCreatedSessionRef = useRef<string | null>(null)
-  // In-flight guard: concurrent apply() calls share this promise instead of each calling createSession
-  const creatingSessionPromiseRef = useRef<Promise<string> | null>(null)
-  // Extracted session date+time from the most recent propose response (e.g. "2026-05-10T13:00")
-  const extractedSessionDateRef = useRef<string | null>(null)
+  // The session created for each student or group when 'new' is chosen; every save of that choice shares it
+  const newSessionsRef = useRef<Map<string, Promise<string>>>(new Map())
+  // The Apply all that is running, with the student session it has changed so far
+  const batchRef = useRef<{ changedSessionId: string | null } | null>(null)
+  // Session date+time found in the note (e.g. "2026-05-10T13:00")
+  const [extractedSessionDate, setExtractedSessionDate] = useState<string | null>(null)
+  const newSessionDate = extractedSessionDate ?? todayLocalDateStr()
+
+  // Choosing 'new' again means another session
+  useEffect(() => {
+    if (sessionId === 'new') newSessionsRef.current.delete(ownerKey({ studentId, groupId }))
+  }, [sessionId, studentId, groupId])
 
   // Clear all undo timers on unmount to prevent memory leaks
   useEffect(() => {
@@ -87,15 +109,18 @@ export function useAtelierAssistant(
     const hasPending = proposalsRef.current.some(p => p.status === 'proposed')
     if (!hasPending) setProposals([])
     try {
-      const { proposals: raw, extractedSessionDate } = await proposeAssistant(
+      const { proposals: raw, extractedSessionDate: dateInNote } = await proposeAssistant(
         text,
         studentId ?? undefined,
-        sessionId ?? undefined,
+        // Not a picked session: the API leaves out what that session already has, and the teacher
+        // can still change it for one that has not. An open group session is not sent either.
+        (studentId && openSessionId) || undefined,
         undefined,
         groupId,
       )
       if (generationRef.current !== gen) return
-      extractedSessionDateRef.current = extractedSessionDate ?? null
+      // A second note without a date does not move the cards that are still waiting
+      setExtractedSessionDate(prev => dateInNote ?? (hasPending ? prev : null))
       if (!hasPending) {
         setProposals(raw.map(p => ({ ...p, status: 'proposed', undoVisible: false })))
       } else {
@@ -134,16 +159,41 @@ export function useAtelierAssistant(
     } finally {
       if (generationRef.current === gen) setProcessing(false)
     }
-  }, [studentId, sessionId, groupId])
+  }, [studentId, openSessionId, groupId])
 
-  const apply = useCallback(async (id: string) => {
-    if (applyingIdsRef.current.has(id)) return
+  const createNewSession = useCallback((): Promise<string> => {
+    const owner = { studentId, groupId }
+    const key = ownerKey(owner)
+    const existing = newSessionsRef.current.get(key)
+    if (existing) return existing
+    const data = { title: 'Session', sessionDate: newSessionDate, previousHomeworkStatus: 'NotApplicable' }
+    const creating = (studentId ? createSession(studentId, data) : createGroupSession(groupId!, data)).then(created => {
+      queryClient.setQueryData<SessionLog>(sessionQueryKey(owner, created.id), created)
+      void queryClient.invalidateQueries({ queryKey: sessionListQueryKey(owner) })
+      // Not after closing the assistant, which forgets this session; a second note does not matter
+      if (newSessionsRef.current.get(key) === creating) onSessionCreated?.(created.id)
+      return created.id
+    })
+    newSessionsRef.current.set(key, creating)
+    creating.catch(() => {
+      if (newSessionsRef.current.get(key) === creating) newSessionsRef.current.delete(key)
+    })
+    return creating
+  }, [studentId, groupId, newSessionDate, queryClient, onSessionCreated])
+
+  const saveProposal = useCallback(async (id: string): Promise<string | null> => {
     const proposal = proposalsRef.current.find(p => p.id === id)
-    if (!proposal || (proposal.status !== 'proposed' && proposal.status !== 'error')) return
+    if (!proposal || (proposal.status !== 'proposed' && proposal.status !== 'error')) return null
+    let changedSessionId: string | null = null
 
     const gen = generationRef.current
-    applyingIdsRef.current.add(id)
-    updateProposal(id, { status: 'applying', errorMessage: undefined })
+    // Once applied the session holds the new value, so the card remembers what it replaced
+    const target = sessionId && queryClient.getQueryData<SessionLog>(sessionQueryKey({ studentId, groupId }, sessionId))
+    const oldValue = proposal.type !== 'session' ? proposal.oldValue
+      : sessionId === 'new' ? null
+      : target ? savedFieldValue(target, proposal.field)
+      : proposal.oldValue
+    updateProposal(id, { status: 'applying', errorMessage: undefined, oldValue })
 
     try {
       if (proposal.type === 'student' && studentId) {
@@ -152,34 +202,14 @@ export function useAtelierAssistant(
         } else {
           await applyStudentProposal(studentId, proposal.field, proposal.newValue)
         }
-      } else if (proposal.type === 'session' && studentId && sessionId === 'new') {
-        // Create one session for this "new" selection; concurrent calls share the same promise
-        if (!newlyCreatedSessionRef.current) {
-          if (!creatingSessionPromiseRef.current) {
-            const now = new Date()
-            const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-            const sessionDate = extractedSessionDateRef.current ?? localDate
-            creatingSessionPromiseRef.current = createSession(studentId, {
-              title: 'Session',
-              sessionDate,
-              previousHomeworkStatus: 'NotApplicable',
-            }).then(s => {
-              newlyCreatedSessionRef.current = s.id
-              creatingSessionPromiseRef.current = null
-              return s.id
-            })
-          }
-          await creatingSessionPromiseRef.current
-        }
-        await applySessionProposal(studentId, newlyCreatedSessionRef.current!, proposal.field, proposal.newValue)
-      } else if (proposal.type === 'session' && studentId && !sessionId) {
-        throw new Error('Cannot apply session update: no session is open on this screen.')
-      } else if (proposal.type === 'session' && studentId && sessionId) {
-        await applySessionProposal(studentId, sessionId, proposal.field, proposal.newValue)
-      } else if (proposal.type === 'session' && groupId && sessionId && sessionId !== 'new') {
-        await applyGroupSessionProposal(groupId, sessionId, proposal.field, proposal.newValue)
-      } else if (proposal.type === 'session' && groupId) {
-        throw new Error('Select an existing session to apply these notes to.')
+      } else if (proposal.type === 'session' && (studentId || groupId)) {
+        if (!sessionId) throw new Error('Choose a session to apply these notes to.')
+        const targetId = sessionId === 'new' ? await createNewSession() : sessionId
+        await saveAssistantField(queryClient, targetId, sessionQueryKey({ studentId, groupId }, targetId), proposal.field,
+          () => studentId
+            ? applySessionProposal(studentId, targetId, proposal.field, proposal.newValue)
+            : applyGroupSessionProposal(groupId!, targetId, proposal.field, proposal.newValue))
+        if (studentId) changedSessionId = targetId
       } else if (proposal.type === 'todo' && studentId) {
         await applyTodoProposal(studentId, proposal.newValue)
       } else if (proposal.type === 'newStudent') {
@@ -237,24 +267,17 @@ export function useAtelierAssistant(
           await applyNewSessionProposal(studentId, data.title, data.sessionDate)
         }
       }
-      if (generationRef.current !== gen) return
+      if (generationRef.current !== gen) return null
       updateProposal(id, { status: 'applied' })
       // Invalidate relevant queries so the rest of the UI reflects the change
       if (proposal.type === 'student' && studentId) {
         await queryClient.invalidateQueries({ queryKey: ['student', studentId] })
-      } else if (proposal.type === 'session' && studentId && sessionId === 'new' && newlyCreatedSessionRef.current) {
-        const createdId = newlyCreatedSessionRef.current
+      } else if (changedSessionId) {
         await queryClient.invalidateQueries({ queryKey: ['sessions', studentId] })
         await queryClient.invalidateQueries({ queryKey: ['sessions-all', studentId] })
-        Promise.resolve(onAfterSessionApply?.(createdId)).catch(() => { /* proposal already applied; swallow */ })
-      } else if (proposal.type === 'session' && studentId && sessionId) {
-        await queryClient.invalidateQueries({ queryKey: ['session', studentId, sessionId] })
-        await queryClient.invalidateQueries({ queryKey: ['sessions', studentId] })
-        await queryClient.invalidateQueries({ queryKey: ['sessions-all', studentId] })
-        Promise.resolve(onAfterSessionApply?.(sessionId)).catch(() => { /* proposal already applied; swallow */ })
-      } else if (proposal.type === 'session' && groupId && sessionId && sessionId !== 'new') {
-        await queryClient.invalidateQueries({ queryKey: ['group-session', groupId, sessionId] })
+      } else if (proposal.type === 'session' && groupId) {
         await queryClient.invalidateQueries({ queryKey: ['group-sessions', groupId] })
+        if (sessionId === 'new') await queryClient.invalidateQueries({ queryKey: ['groups'] })
       } else if (proposal.type === 'newStudent') {
         await queryClient.invalidateQueries({ queryKey: ['students'] })
       } else if (proposal.type === 'newSession') {
@@ -271,13 +294,33 @@ export function useAtelierAssistant(
         await queryClient.invalidateQueries({ queryKey: ['dashboard'] })
       }
     } catch (err) {
-      if (generationRef.current !== gen) return
+      if (generationRef.current !== gen) return null
       const message = err instanceof Error ? err.message : 'Failed to apply change.'
       updateProposal(id, { status: 'error', errorMessage: message })
-    } finally {
-      applyingIdsRef.current.delete(id)
     }
-  }, [studentId, sessionId, updateProposal, queryClient, onAfterSessionApply])
+    return changedSessionId
+  }, [studentId, sessionId, groupId, updateProposal, queryClient, createNewSession])
+
+  /**
+   * Applies one proposal, or joins the save already running for it. Returns the id of the student
+   * session it changed, or null.
+   */
+  const applyOne = useCallback((id: string): Promise<string | null> => {
+    const running = applyingRef.current.get(id)
+    if (running) return running
+    const saving = saveProposal(id).finally(() => applyingRef.current.delete(id))
+    applyingRef.current.set(id, saving)
+    return saving
+  }, [saveProposal])
+
+  const apply = useCallback(async (id: string) => {
+    const gen = generationRef.current
+    const changedSessionId = await applyOne(id)
+    if (!changedSessionId || generationRef.current !== gen) return
+    // During Apply all the page opens at the end, with every proposal saved
+    if (batchRef.current) batchRef.current.changedSessionId = changedSessionId
+    else onAfterSessionApply?.(changedSessionId)
+  }, [applyOne, onAfterSessionApply])
 
   const dismiss = useCallback((id: string) => {
     updateProposal(id, { status: 'dismissed', undoVisible: true })
@@ -305,13 +348,22 @@ export function useAtelierAssistant(
   }, [updateProposal])
 
   const applyAll = useCallback(async () => {
+    // A second click must not start a batch that could open the page before the first has finished
+    if (batchRef.current) return
+    const batch: { changedSessionId: string | null } = { changedSessionId: null }
+    batchRef.current = batch
     const pending = proposalsRef.current.filter(p =>
       p.status === 'proposed' && !(p.type === 'session' && !sessionId)
     )
+    const gen = generationRef.current
     for (const p of pending) {
-      await apply(p.id)
+      batch.changedSessionId = await applyOne(p.id) ?? batch.changedSessionId
     }
-  }, [apply, sessionId])
+    // reset() may have let a newer batch start
+    if (batchRef.current === batch) batchRef.current = null
+    // Only now, with every proposal saved, may the session page open (#1419)
+    if (batch.changedSessionId && generationRef.current === gen) onAfterSessionApply?.(batch.changedSessionId)
+  }, [applyOne, sessionId, onAfterSessionApply])
 
   const dismissAll = useCallback(() => {
     proposalsRef.current.filter(p => p.status === 'proposed').forEach(p => dismiss(p.id))
@@ -328,20 +380,22 @@ export function useAtelierAssistant(
 
   const reset = useCallback(() => {
     generationRef.current++
-    applyingIdsRef.current.clear()
-    newlyCreatedSessionRef.current = null
-    creatingSessionPromiseRef.current = null
+    applyingRef.current.clear()
+    batchRef.current = null
+    newSessionsRef.current.clear()
     undoTimers.current.forEach(timer => clearTimeout(timer))
     undoTimers.current.clear()
     setTranscription(null)
     setProcessing(false)
     setProposals([])
+    setExtractedSessionDate(null)
   }, [])
 
   return {
     transcription,
     processing,
     proposals,
+    newSessionDate,
     submit,
     apply,
     dismiss,

@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import type { NewSessionData, NewStudentData, ProposalWithStatus } from '@/hooks/useAtelierAssistant'
 import NewStudentFields from './NewStudentFields'
+import { readableFieldValue } from '@/lib/sessionTarget'
 import proposalFields from '@data/assistant/proposal-fields.json'
 
 interface Props {
@@ -103,6 +104,8 @@ export default function ProposalCard({ proposal, onApply, onDismiss, onUndo, onR
   }
 
   const isMultiline = MULTILINE_FIELDS.has(proposal.field)
+  const oldText = proposal.oldValue && readableFieldValue(proposal.field, proposal.oldValue)
+  const newText = readableFieldValue(proposal.field, proposal.newValue)
   const isNewStudent = proposal.type === 'newStudent'
   const isNewSession = proposal.type === 'newSession'
   const newSessionPayload = isNewSession ? (proposal.payload as NewSessionData | null | undefined) : null
@@ -260,17 +263,17 @@ export default function ProposalCard({ proposal, onApply, onDismiss, onUndo, onR
               )}
             </div>
           ) : (
-            <div className="text-sm font-inter text-zinc-700 leading-relaxed">
-              {proposal.oldValue ? (
+            <div className="text-sm font-inter text-zinc-700 leading-relaxed break-words" data-testid={`proposal-value-${proposal.id}`}>
+              {oldText ? (
                 <span>
-                  <span className="line-through text-zinc-400">{proposal.oldValue}</span>
+                  <span className="line-through text-zinc-500">{oldText}</span>
                   {' '}
                   <span className="text-zinc-400 mx-0.5">→</span>
                   {' '}
-                  <span className="font-semibold text-zinc-800">{proposal.newValue}</span>
+                  <span className="font-semibold text-zinc-800">{newText}</span>
                 </span>
               ) : (
-                <span className="font-semibold text-zinc-800">{proposal.newValue}</span>
+                <span className="font-semibold text-zinc-800">{newText}</span>
               )}
             </div>
           )}

@@ -40,3 +40,16 @@ Out-of-scope observations logged by agents during implementation. Each row is so
 
 | #1364 | 2026-05-24 | low | Pre-existing test failures on sprint/groups branch: GrammarFocusCeiling case mismatch (b1.json uses "Pluscuamperfecto" but tests asserted "pluscuamperfecto"); fixed in this PR |
 | #1401 | 2026-05-31 | low | Arch: MapSessionToUpdateRequest and TryDeserialize<T> now duplicated verbatim in GroupSessionLogsController.cs and SessionLogsController.cs. Extract to shared static helper when a third PATCH endpoint is added. |
+| #1418 | 2026-12-21 | low | First login always lands on the dashboard: `ProtectedRoute` calls `loginWithRedirect()` without `returnTo`, so a deep link is lost (expired sessions do keep it) |
+| #1418 | 2026-12-21 | medium | Session log pages keep their two-column layout on phones (390px): the left panel is clipped and the form is squeezed |
+| #1418 | 2026-12-21 | low | The assistant panel discards its own recording when closed or when the tab is hidden, without asking |
+| #1418 | 2026-12-21 | medium | Delete confirmations show an indigo button instead of red: `className="bg-red-600"` on `AlertDialogAction` is covered by the default variant's gradient. Use `variant="destructive"` (Lessons, LessonEditor, StudentForm, GroupForm, CourseDetail, SessionHistoryTab) |
+| #1418 | 2026-12-21 | low | Resending a voice note whose first upload reached the server but whose reply was lost stores a second blob and note (CodeRabbit, PR #1420). Needs an idempotency key on POST /api/voice-notes |
+| #1419 | 2026-12-21 | P2 | 11 session e2e specs fail on the hotfix branch with and without #1419 (session-log.spec.ts: 4, session-log-voice.spec.ts: 5, session-log-form-quality.spec.ts: 2); at least one expects a colour class the app no longer uses |
+| #1419 | 2026-12-21 | P2 | `useAtelierAssistant`: if creating the new session fails once, the rejected promise is kept, so every retry fails until the assistant is closed (fixed in #1422) |
+| #1419 | 2026-12-21 | P3 | Using the assistant's "New session" from the log-session page, where autosave has already created a session, leaves two sessions |
+| #1422 | 2026-12-21 | low | With a group session open, the assistant does not tell the API a session is open (students do), so the AI may also propose scheduling a new session |
+| #1422 | 2026-12-21 | low | Modify on a Topic Tags card in the assistant edits raw JSON |
+| #1422 | 2026-12-21 | low | `verify-1390-group-assistant.spec.ts` looks for `fab-assistant-btn`, which the app no longer has, so its first test always fails |
+| #1422 | 2026-12-21 | low | Session page, "Last session" box: a very long web address in the homework spills out of the box |
+| #1422 | 2026-12-21 | P2 | `useAtelierAssistant`: sending a second note while a card is being saved leaves that card on its spinner although it was saved (submit and reset share `generationRef`) |

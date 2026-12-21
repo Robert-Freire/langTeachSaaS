@@ -32,6 +32,7 @@ vi.mock('../../hooks/useSessionAutosave', () => ({
     lastSavedAt: null,
     scheduleTextSave: vi.fn(),
     saveNow: vi.fn().mockResolvedValue('session-1'),
+    isOwnSave: () => false,
   })),
 }))
 
@@ -813,6 +814,7 @@ describe('SessionHistoryTab', () => {
         lastSavedAt: null,
         scheduleTextSave: vi.fn(),
         saveNow: saveNowMock,
+        isOwnSave: () => false,
       })
       vi.mocked(sessionLogsApi.listSessionsIncludingGroups).mockResolvedValue([SESSION_BASE])
       wrapper()
@@ -832,6 +834,7 @@ describe('SessionHistoryTab', () => {
         lastSavedAt: null,
         scheduleTextSave: vi.fn(),
         saveNow: saveNowMock,
+        isOwnSave: () => false,
       })
       vi.mocked(sessionLogsApi.listSessionsIncludingGroups).mockResolvedValue([SESSION_BASE])
       wrapper()
@@ -849,6 +852,7 @@ describe('SessionHistoryTab', () => {
         lastSavedAt: null,
         scheduleTextSave: vi.fn(),
         saveNow: vi.fn().mockResolvedValue('session-1'),
+        isOwnSave: () => false,
       })
       vi.mocked(sessionLogsApi.listSessionsIncludingGroups).mockResolvedValue([SESSION_BASE])
       wrapper()
@@ -868,6 +872,7 @@ describe('SessionHistoryTab', () => {
             sessionId: 'session-1',
             lastSavedAt: null,
             scheduleTextSave: vi.fn(),
+            isOwnSave: () => false,
             saveNow: vi.fn().mockImplementation(async () => {
               queryClient.setQueryData<sessionLogsApi.SessionLog[]>(['sessions-all', 'student-1'], [updatedSession])
               return 'session-1'

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { render, screen, act, waitFor, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { vi, describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest'
@@ -64,7 +65,28 @@ vi.mock('@/api/assistant', async () => {
 // sessionLogs API mock
 vi.mock('@/api/sessionLogs', () => ({
   listSessions: vi.fn().mockResolvedValue([]),
+  getSession: vi.fn(),
+  parseTopicTags: (raw: string) => { try { return JSON.parse(raw) } catch { return [] } },
 }))
+vi.mock('@/api/groups', () => ({
+  listGroupSessions: vi.fn().mockResolvedValue([]),
+  getGroupSession: vi.fn(),
+}))
+import { getSession, listSessions, type SessionLog } from '@/api/sessionLogs'
+import { getGroupSession, listGroupSessions } from '@/api/groups'
+import { todayLocalDateStr } from '@/utils/formatDate'
+import { formatSessionDay } from '@/lib/sessionTarget'
+
+function makeSession(overrides: Partial<SessionLog>): SessionLog {
+  return {
+    id: 's1', studentId: 'student-1', groupId: null, targetType: 'student', targetName: 'Test', sessionDate: '2026-04-28T10:00:00Z',
+    title: 'Clase', isCancelled: false, createdAt: '2026-04-28T10:00:00Z', updatedAt: '2026-04-28T10:00:00Z',
+    plannedContent: null, actualContent: null, homeworkAssigned: null, previousHomeworkStatus: 0,
+    previousHomeworkStatusName: 'NotApplicable', nextSessionTopics: null, generalNotes: null, levelReassessmentSkill: null,
+    levelReassessmentLevel: null, linkedLessonId: null, topicTags: '[]', status: 1, statusName: 'Confirmed',
+    mentionedDifficultyPairs: '[]', suggestedDifficulties: '[]', duration: null, hasVoiceNote: false, ...overrides,
+  }
+}
 
 const SAMPLE_NOTE: VoiceNote = {
   id: 'note-1',
@@ -112,7 +134,7 @@ function wrapWithProviders(ui: React.ReactElement) {
   )
 }
 
-function renderPanel(overrides: Partial<typeof defaultProps> & { studentId?: string | null; sessionId?: string | null; onSelectSession?: (id: string) => void } = {}) {
+function renderPanel(overrides: Partial<React.ComponentProps<typeof AtelierAssistantPanel>> = {}) {
   const props = { ...defaultProps, ...overrides }
   return { ...render(wrapWithProviders(<AtelierAssistantPanel {...props} />)), props }
 }
@@ -341,7 +363,7 @@ describe('AtelierAssistantPanel', () => {
     expect(screen.queryByTestId('discard-confirm')).not.toBeInTheDocument()
   })
 
-  it('calls onClose when newSession applied and only session proposals remain in group context', async () => {
+  it('calls onClose when newSession applied and only session proposals remain without a student or group', async () => {
     const user = userEvent.setup()
     const onClose = vi.fn()
     renderPanel({
@@ -784,7 +806,8 @@ describe('AtelierAssistantPanel', () => {
       expect(btn).toBeDisabled()
     })
 
-    it('enables Apply All once a session is selected', () => {
+    it('enables Apply All once a session is selected', async () => {
+      vi.mocked(getSession).mockResolvedValueOnce(makeSession({ id: 'session-1' }))
       renderPanel({
         transcription: 'Past perfect class',
         proposals: [sessionProposal, todoProposal],
@@ -792,113 +815,163 @@ describe('AtelierAssistantPanel', () => {
         studentId: 'student-1',
       })
       const btn = screen.getByTestId('apply-all-btn')
-      expect(btn).not.toBeDisabled()
+      await waitFor(() => expect(btn).not.toBeDisabled())
     })
   })
 
-  // ---- session picker banner -------------------------------------------------
+  // ---- which session the notes go to -----------------------------------------
 
-  describe('session picker banner', () => {
-    const sessionProposal = makeProposal({ id: 'sp1', type: 'session', field: 'title', label: 'Session Title', oldValue: null, newValue: 'Past Perfect' })
+  describe('session target', () => {
+    const homework = makeProposal({ id: 'hw', type: 'session', field: 'homeworkAssigned', label: 'Homework', oldValue: null, newValue: 'Diez deseos' })
+    const base = { transcription: 'Clase de hoy', proposals: [homework], studentId: 'student-1', sessionId: null as string | null }
 
-    it('shows picker when session proposals exist and sessionId is null', () => {
-      renderPanel({
-        transcription: 'Past perfect class',
-        proposals: [sessionProposal],
-        sessionId: null,
-      })
-      expect(screen.getByTestId('session-picker-banner')).toBeInTheDocument()
-      expect(screen.getByTestId('session-picker-new')).toBeInTheDocument()
+    function serve(sessions: SessionLog[]) {
+      vi.mocked(listSessions).mockResolvedValue(sessions)
+      vi.mocked(getSession).mockImplementation(async (_, id) => sessions.find(s => s.id === id)!)
+    }
+
+    /** Keeps the choice like AppShell does. */
+    function renderChoosing(overrides: Partial<React.ComponentProps<typeof AtelierAssistantPanel>> = {}) {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      function Host() {
+        const [picked, setPicked] = useState<string | null>(null)
+        return <AtelierAssistantPanel {...defaultProps} {...base} {...overrides} sessionId={picked} onSelectSession={setPicked} />
+      }
+      return render(<QueryClientProvider client={client}><MemoryRouter><Host /></MemoryRouter></QueryClientProvider>)
+    }
+
+    beforeEach(() => {
+      serve([])
+      vi.mocked(listGroupSessions).mockResolvedValue([])
     })
 
-    it('does not show picker when sessionId is present', () => {
-      renderPanel({
-        transcription: 'Past perfect class',
-        proposals: [sessionProposal],
-        sessionId: 'session-1',
-      })
+    it('asks for a session and blocks Apply until one is picked', async () => {
+      serve([makeSession({ id: 'a' })])
+      renderPanel(base)
+      expect(await screen.findByTestId('session-picker-row-a')).toBeInTheDocument()
+      expect(screen.queryByTestId('session-target')).not.toBeInTheDocument()
+      expect(screen.getByTestId('apply-btn-hw')).toBeDisabled()
+      expect(screen.getByTestId('apply-all-btn')).toBeDisabled()
+    })
+
+    it('is not shown without session proposals, and a card that schedules another session is not one', () => {
+      renderPanel({ ...base, proposals: [makeProposal({ id: 'ns', type: 'newSession', field: 'newSession', payload: { title: 'Siguiente', sessionDate: '2026-05-05' } })] })
       expect(screen.queryByTestId('session-picker-banner')).not.toBeInTheDocument()
+      expect(screen.getByTestId('apply-all-btn')).toBeEnabled()
     })
 
-    it('does not show picker when no session-type proposals exist', () => {
-      const studentProposal = makeProposal({ type: 'student' })
-      renderPanel({
-        transcription: 'Past perfect class',
-        proposals: [studentProposal],
-        sessionId: null,
-      })
-      expect(screen.queryByTestId('session-picker-banner')).not.toBeInTheDocument()
-    })
-
-    it('calls onSelectSession when a session row is clicked', async () => {
-      const { listSessions } = await import('@/api/sessionLogs')
-      const mockedList = vi.mocked(listSessions)
-      mockedList.mockResolvedValueOnce([{
-        id: 'session-abc',
-        studentId: 'student-1',
-        groupId: null,
-        targetType: 'student',
-        targetName: 'Test Student',
-        sessionDate: '2026-04-28',
-        title: 'Pretérito indefinido',
-        isCancelled: false,
-        createdAt: '2026-04-28T10:00:00Z',
-        updatedAt: '2026-04-28T10:00:00Z',
-        plannedContent: null, actualContent: null, homeworkAssigned: null,
-        previousHomeworkStatus: 0, previousHomeworkStatusName: 'NotApplicable',
-        nextSessionTopics: null, generalNotes: null, levelReassessmentSkill: null,
-        levelReassessmentLevel: null, linkedLessonId: null, topicTags: '[]',
-        status: 1, statusName: 'Confirmed', mentionedDifficultyPairs: '[]',
-        suggestedDifficulties: '[]', duration: null, hasVoiceNote: false,
-      }])
-      const onSelect = vi.fn()
+    it('names the picked session, shows what it would replace, and follows each change', async () => {
+      serve([
+        makeSession({ id: 'a', title: 'Primera', homeworkAssigned: 'Leer el capítulo 3' }),
+        makeSession({ id: 'b', title: 'Segunda', homeworkAssigned: 'Hacer la redacción' }),
+      ])
       const user = userEvent.setup()
-      renderPanel({
-        transcription: 'Past perfect class',
-        proposals: [sessionProposal],
-        sessionId: null,
-        studentId: 'student-1',
-        onSelectSession: onSelect,
-      })
-      await waitFor(() => expect(screen.getByTestId('session-picker-row-session-abc')).toBeInTheDocument())
-      await user.click(screen.getByTestId('session-picker-row-session-abc'))
-      expect(onSelect).toHaveBeenCalledWith('session-abc')
-    })
+      renderChoosing({ newSessionDate: '2026-04-30T09:00' })
 
-    it('shows only "+ New session" when student has no sessions', () => {
-      renderPanel({
-        transcription: 'Past perfect class',
-        proposals: [sessionProposal],
-        sessionId: null,
-        studentId: 'student-1',
-      })
-      expect(screen.getByTestId('session-picker-new')).toBeInTheDocument()
-      expect(screen.queryByTestId(/^session-picker-row-/)).not.toBeInTheDocument()
-    })
+      await user.click(await screen.findByTestId('session-picker-row-a'))
+      expect(screen.getByTestId('session-target-name')).toHaveTextContent(`${formatSessionDay('2026-04-28')} · Primera`)
+      expect(screen.getByTestId('proposal-value-hw')).toHaveTextContent('Leer el capítulo 3 → Diez deseos')
+      expect(screen.getByTestId('apply-all-btn')).toBeEnabled()
 
-    it('calls onSelectSession("new") when "+ New session" is clicked, does not navigate', async () => {
-      const onSelect = vi.fn()
-      const user = userEvent.setup()
-      renderPanel({
-        transcription: 'Past perfect class',
-        proposals: [sessionProposal],
-        sessionId: null,
-        studentId: 'student-1',
-        onSelectSession: onSelect,
-      })
+      await user.click(screen.getByTestId('session-target-change'))
+      expect(screen.getByTestId('apply-all-btn')).toBeDisabled()
+      expect(screen.getByTestId('proposal-value-hw')).toHaveTextContent(/^Diez deseos$/)
+      await user.click(await screen.findByTestId('session-picker-row-b'))
+      expect(screen.getByTestId('proposal-value-hw')).toHaveTextContent('Hacer la redacción → Diez deseos')
+
+      await user.click(screen.getByTestId('session-target-change'))
       await user.click(screen.getByTestId('session-picker-new'))
-      expect(onSelect).toHaveBeenCalledWith('new')
+      expect(screen.getByTestId('session-target-name')).toHaveTextContent(`New session · ${formatSessionDay('2026-04-30')}`)
+      expect(screen.getByTestId('proposal-value-hw')).toHaveTextContent(/^Diez deseos$/)
+      expect(screen.getByTestId('apply-all-btn')).toBeEnabled()
     })
 
-    it('keeps banner visible and shows check mark when sessionId is "new"', () => {
-      renderPanel({
-        transcription: 'Past perfect class',
-        proposals: [sessionProposal],
-        sessionId: 'new',
-        studentId: 'student-1',
-      })
-      expect(screen.getByTestId('session-picker-banner')).toBeInTheDocument()
-      expect(screen.getByTestId('session-picker-new')).toBeInTheDocument()
+    it('shows old duration and topic tags as text', async () => {
+      serve([makeSession({ id: 'a', duration: 50, topicTags: '[{"tag":"ser"},{"tag":"estar"}]' })])
+      renderPanel({ ...base, sessionId: 'a', proposals: [
+        makeProposal({ id: 'd', type: 'session', field: 'duration', oldValue: null, newValue: '45' }),
+        makeProposal({ id: 't', type: 'session', field: 'topicTags', oldValue: null, newValue: '[{"tag":"subjuntivo","category":"grammar"}]' }),
+      ] })
+      await waitFor(() => expect(screen.getByTestId('proposal-value-d')).toHaveTextContent('50 → 45'))
+      expect(screen.getByTestId('proposal-value-t')).toHaveTextContent('ser, estar → subjuntivo')
+    })
+
+    it('marks today and offers the date of the new session', async () => {
+      serve([makeSession({ id: 'now', sessionDate: `${todayLocalDateStr()}T10:00:00Z` }), makeSession({ id: 'old' })])
+      renderPanel(base)
+      expect(await screen.findByTestId('session-picker-row-now')).toHaveTextContent('Today')
+      expect(screen.getByTestId('session-picker-row-old')).not.toHaveTextContent('Today')
+      expect(screen.getByTestId('session-picker-new')).toHaveTextContent(`New session · ${formatSessionDay(todayLocalDateStr())}`)
+    })
+
+    it('names the open page as the target without a Change button', async () => {
+      serve([makeSession({ id: 'a', title: 'Abierta', homeworkAssigned: 'Antes' })])
+      renderPanel({ ...base, sessionId: 'a', sessionPageOpen: true })
+      await waitFor(() => expect(screen.getByTestId('session-target-name')).toHaveTextContent('Abierta'))
+      expect(screen.getByTestId('proposal-value-hw')).toHaveTextContent('Antes → Diez deseos')
+      expect(screen.queryByTestId('session-target-change')).not.toBeInTheDocument()
+    })
+
+    it('blocks Apply while the open session loads, and says when it cannot be loaded', async () => {
+      let fail!: (e: Error) => void
+      vi.mocked(getSession).mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+      renderPanel({ ...base, sessionId: 'a', sessionPageOpen: true })
+      expect(screen.getByTestId('apply-btn-hw')).toBeDisabled()
+      await act(async () => { fail(new Error('offline')) })
+      expect(await screen.findByTestId('session-target-error')).toBeInTheDocument()
+      expect(screen.getByTestId('apply-btn-hw')).toBeDisabled()
+      expect(screen.getByTestId('apply-all-btn')).toBeDisabled()
+    })
+
+    it.each([
+      ['a card is applied', { proposals: [homework, { ...homework, id: 'x', status: 'applied' as const }] }, false],
+      ['a card is being saved', { proposals: [homework, { ...homework, id: 'x', status: 'applying' as const }] }, false],
+      ['a card failed on an existing session', { proposals: [{ ...homework, status: 'error' as const }] }, true],
+      ['a card failed on the session just created', { sessionJustCreated: true, proposals: [{ ...homework, status: 'error' as const }] }, false],
+      ['a second note follows a created session', { sessionJustCreated: true }, true],
+    ])('when %s, Change is offered: %#', async (_, props, offered) => {
+      serve([makeSession({ id: 'a' })])
+      renderPanel({ ...base, sessionId: 'a', ...props })
+      await waitFor(() => expect(screen.getByTestId('session-target-name')).toHaveTextContent('Clase'))
+      expect(!!screen.queryByTestId('session-target-change')).toBe(offered)
+    })
+
+    it('says when the list cannot be loaded, and still offers a new session', async () => {
+      vi.mocked(listSessions).mockRejectedValueOnce(new Error('offline')).mockResolvedValue([makeSession({ id: 'a' })])
+      const user = userEvent.setup()
+      renderPanel(base)
+      expect(screen.getByTestId('session-picker-loading')).toBeInTheDocument()
+      expect(await screen.findByTestId('session-picker-error')).toBeInTheDocument()
+      expect(screen.getByTestId('session-picker-new')).toBeEnabled()
+      await user.click(screen.getByTestId('session-picker-reload'))
+      expect(await screen.findByTestId('session-picker-row-a')).toBeInTheDocument()
+    })
+
+    it('group: offers a new session when there is none, and shows saved text of a picked one', async () => {
+      const group = { studentId: null, groupId: 'group-1' }
+      const { unmount } = renderPanel({ ...base, ...group })
+      expect(await screen.findByTestId('session-picker-empty')).toHaveTextContent('This group has no sessions yet.')
+      expect(screen.getByTestId('session-picker-new')).toBeEnabled()
+      unmount()
+
+      const session = makeSession({ id: 'g', groupId: 'group-1', homeworkAssigned: 'Del grupo' })
+      vi.mocked(getGroupSession).mockResolvedValue(session)
+      renderPanel({ ...base, ...group, sessionId: 'g' })
+      await waitFor(() => expect(screen.getByTestId('proposal-value-hw')).toHaveTextContent('Del grupo → Diez deseos'))
+    })
+
+    it('asks before discarding group session cards', async () => {
+      const user = userEvent.setup()
+      renderPanel({ ...base, studentId: null, groupId: 'group-1' })
+      await user.click(screen.getByRole('button', { name: /close assistant/i }))
+      expect(screen.getByTestId('discard-confirm')).toBeInTheDocument()
+    })
+
+    it('offers no session where there is no student or group', () => {
+      renderPanel({ ...base, studentId: null })
+      expect(screen.getByTestId('session-target-no-owner')).toBeInTheDocument()
+      expect(screen.queryByTestId('session-picker-new')).not.toBeInTheDocument()
+      expect(screen.getByTestId('apply-btn-hw')).toBeDisabled()
     })
   })
 })

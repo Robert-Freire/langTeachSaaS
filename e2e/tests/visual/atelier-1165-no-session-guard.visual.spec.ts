@@ -60,6 +60,16 @@ test('@visual atelier-1165 no-session-banner visible on student profile', async 
   await banner.scrollIntoViewIfNeeded()
   await page.screenshot({ path: 'screenshots/atelier-1165-session-picker-banner.png', fullPage: true })
 
+  // Once chosen, the target is named and can be changed
+  await page.getByTestId('session-picker-new').click()
+  await expect(page.getByTestId('session-target-name')).toContainText('New session')
+  await page.screenshot({ path: 'screenshots/atelier-1422-new-session-target.png', fullPage: true })
+  await page.getByTestId('session-target-change').click()
+  await page.locator('[data-testid^="session-picker-row-"]').first().click()
+  await expect(page.getByTestId('session-target-change')).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.screenshot({ path: 'screenshots/atelier-1422-existing-session-target-phone.png', fullPage: true })
+
   expect(consoleErrors.filter(e => !e.includes('favicon'))).toHaveLength(0)
   await context.close()
 })

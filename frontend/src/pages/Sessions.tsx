@@ -140,7 +140,7 @@ export default function Sessions() {
   const studentId = selectedStudentId === 'all' ? undefined : selectedStudentId
 
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['sessions', studentId],
+    queryKey: ['sessions-agenda', studentId],
     queryFn: () => getSessionsList(studentId),
   })
 
