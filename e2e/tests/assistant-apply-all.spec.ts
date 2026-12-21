@@ -166,25 +166,26 @@ test.describe('Apply all', () => {
     await expectAllKept(page, target)
   })
 
-  test('a slow page save does not overwrite an applied field', async () => {
-    const target = await openSession(page, `/students/${await newStudent(page)}`)
-    await mockAssistant(page, 0)
-    // Registered last, so it sees the page's save first
-    await page.route(/\/api\/students\/[^/]+\/sessions\/[^/]+$/, async route => {
-      if (route.request().method() === 'PUT') await new Promise(r => setTimeout(r, 4000))
-      await route.fallback()
+  for (const pageSave of ['already running', 'still to start'] as const) {
+    test(`a slow page save (${pageSave}) does not overwrite an applied field`, async () => {
+      const target = await openSession(page, `/students/${await newStudent(page)}`)
+      await mockAssistant(page, 0)
+      // Registered last, so it sees the page's save first
+      await page.route(/\/api\/students\/[^/]+\/sessions\/[^/]+$/, async route => {
+        if (route.request().method() === 'PUT') await new Promise(r => setTimeout(r, 3000))
+        await route.fallback()
+      })
+      const saved = page.waitForResponse(r => r.request().method() === 'PUT' && r.ok())
+      const started = page.waitForRequest(r => r.method() === 'PUT')
+      await page.getByTestId('session-time').fill('17:15')
+      if (pageSave === 'already running') await started
+      await applyAll(page)
+      await saved
+      expect(await readSession(page, target.api)).toEqual(APPLIED)
+      await closeAssistant(page)
+      await expectFormShowsApplied(page)
     })
-    const pageSave = page.waitForResponse(r => r.request().method() === 'PUT' && r.ok())
-    // The AI takes seconds to answer, so a real page save has always started before anything is applied
-    const pageSaveStarted = page.waitForRequest(r => r.method() === 'PUT')
-    await page.getByTestId('session-time').fill('17:15')
-    await pageSaveStarted
-    await applyAll(page)
-    await pageSave
-    expect(await readSession(page, target.api)).toEqual(APPLIED)
-    await closeAssistant(page)
-    await expectFormShowsApplied(page)
-  })
+  }
 
   test('what the teacher typed is kept next to an applied field', async () => {
     const target = await openSession(page, `/students/${await newStudent(page)}`)

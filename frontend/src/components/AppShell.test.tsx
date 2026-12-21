@@ -13,7 +13,7 @@ vi.mock('../api/assistant', () => ({
   applySessionProposal: vi.fn().mockResolvedValue(undefined),
   applyTodoProposal: vi.fn().mockResolvedValue(undefined),
 }))
-import { proposeAssistant } from '../api/assistant'
+import { applySessionProposal, proposeAssistant } from '../api/assistant'
 const mockPropose = proposeAssistant as ReturnType<typeof vi.fn>
 
 const mockLogout = vi.fn()
@@ -66,6 +66,27 @@ function renderShellWithRouter(initialPath: string) {
 describe('AppShell', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it.each([
+    ['stays', '/students/123', '/students/123/sessions/s1/edit'],
+    ['has moved to a group', '/groups/g1', '/groups/g1'],
+  ])('opens the changed session only if the teacher %s', async (_, currentPath, expectedPath) => {
+    const user = userEvent.setup()
+    mockPropose.mockResolvedValueOnce({ proposals: [
+      { id: 'p1', type: 'session', field: 'title', label: 'Title', oldValue: null, newValue: 'New title', payload: null },
+    ] })
+    let finish!: (session: unknown) => void
+    vi.mocked(applySessionProposal).mockReturnValueOnce(new Promise(r => { finish = r as typeof finish }))
+    const { router } = renderShellWithRouter('/students/123/sessions/s1/edit')
+    await user.click(screen.getByTestId('open-assistant-btn'))
+    await user.type(await screen.findByTestId('assistant-input'), 'text{Enter}')
+    await user.click(await screen.findByTestId('apply-all-btn'))
+    await waitFor(() => expect(applySessionProposal).toHaveBeenCalled())
+
+    await act(async () => { await router.navigate(currentPath) })
+    await act(async () => { finish({ id: 's1' }); await new Promise(r => setTimeout(r, 20)) })
+    expect(router.state.location.pathname).toBe(expectedPath)
   })
 
   it('renders the hamburger button for mobile', () => {

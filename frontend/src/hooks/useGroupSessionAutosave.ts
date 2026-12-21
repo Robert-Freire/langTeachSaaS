@@ -2,7 +2,8 @@ import { useRef, useState, useCallback, useEffect } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type CreateSessionLogRequest, type SessionLog } from '../api/sessionLogs'
 import { createGroupSession, updateGroupSession } from '../api/groups'
-import { type SaveStatus, DEBOUNCE_MS, IDLE_RESET_MS, RETRY_DELAY_MS, MAX_RETRIES, SESSION_SAVE_SCOPE } from '../lib/autosaveConstants'
+import { type SaveStatus, DEBOUNCE_MS, IDLE_RESET_MS, RETRY_DELAY_MS, MAX_RETRIES } from '../lib/autosaveConstants'
+import { assistantSaveCount, savePageForm } from '../lib/sessionSaves'
 
 interface UseGroupSessionAutosaveResult {
   status: SaveStatus
@@ -38,16 +39,16 @@ export function useGroupSessionAutosave(
   }, [initialSessionId])
 
   const mutation = useMutation({
-    mutationFn: async ({ reqGroupId, data }: { reqGroupId: string; data: CreateSessionLogRequest }): Promise<SessionLog> => {
+    mutationFn: async ({ reqGroupId, data, readAt }: { reqGroupId: string; data: CreateSessionLogRequest; readAt: number }): Promise<SessionLog> => {
       if (!sessionIdRef.current) {
         const created = await createGroupSession(reqGroupId, data)
         sessionIdRef.current = created.id
         setSessionId(created.id)
         return created
       }
-      return updateGroupSession(reqGroupId, sessionIdRef.current, data)
+      const id = sessionIdRef.current
+      return savePageForm(queryClient, id, data, readAt, form => updateGroupSession(reqGroupId, id, form))
     },
-    scope: SESSION_SAVE_SCOPE,
     retry: MAX_RETRIES,
     retryDelay: RETRY_DELAY_MS,
     onSuccess: (updated) => {
@@ -95,13 +96,14 @@ export function useGroupSessionAutosave(
     const baseData = getFormData.current?.()
     if (!baseData) return null
     const data = override ? { ...baseData, ...override } : baseData
+    const readAt = sessionIdRef.current ? assistantSaveCount(queryClient, sessionIdRef.current) : 0
     try {
       // Cancel any in-flight GET for this session so a late refetch response
       // doesn't overwrite the optimistic cache update made in onSuccess.
       if (sessionIdRef.current) {
         await queryClient.cancelQueries({ queryKey: ['group-session', groupId, sessionIdRef.current] })
       }
-      const result = await mutateAsync({ reqGroupId: groupId, data })
+      const result = await mutateAsync({ reqGroupId: groupId, data, readAt })
       return result.id
     } catch {
       return null

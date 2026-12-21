@@ -1,7 +1,8 @@
 import { useRef, useState, useCallback, useEffect } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { createSession, updateSession, type CreateSessionLogRequest, type SessionLog } from '../api/sessionLogs'
-import { type SaveStatus, DEBOUNCE_MS, IDLE_RESET_MS, RETRY_DELAY_MS, MAX_RETRIES, SESSION_SAVE_SCOPE } from '../lib/autosaveConstants'
+import { type SaveStatus, DEBOUNCE_MS, IDLE_RESET_MS, RETRY_DELAY_MS, MAX_RETRIES } from '../lib/autosaveConstants'
+import { assistantSaveCount, savePageForm } from '../lib/sessionSaves'
 
 interface UseSessionAutosaveResult {
   status: SaveStatus
@@ -63,16 +64,16 @@ export function useSessionAutosave(
   }, [initialSessionId])
 
   const mutation = useMutation({
-    mutationFn: async ({ reqStudentId, data }: { reqStudentId: string; data: CreateSessionLogRequest }): Promise<SessionLog> => {
+    mutationFn: async ({ reqStudentId, data, readAt }: { reqStudentId: string; data: CreateSessionLogRequest; readAt: number }): Promise<SessionLog> => {
       if (!sessionIdRef.current) {
         const created = await createSession(reqStudentId, data)
         sessionIdRef.current = created.id
         setSessionId(created.id)
         return created
       }
-      return updateSession(reqStudentId, sessionIdRef.current, data)
+      const id = sessionIdRef.current
+      return savePageForm(queryClient, id, data, readAt, form => updateSession(reqStudentId, id, form))
     },
-    scope: SESSION_SAVE_SCOPE,
     retry: MAX_RETRIES,
     retryDelay: RETRY_DELAY_MS,
     onSuccess: (updated) => {
@@ -121,6 +122,7 @@ export function useSessionAutosave(
     const baseData = getFormData.current?.()
     if (!baseData) return null
     const data = override ? { ...baseData, ...override } : baseData
+    const readAt = sessionIdRef.current ? assistantSaveCount(queryClient, sessionIdRef.current) : 0
     try {
       // Cancel any in-flight GET for this session so that a late refetch response
       // doesn't overwrite the optimistic cache update we're about to make in onSuccess.
@@ -129,7 +131,7 @@ export function useSessionAutosave(
       if (sessionIdRef.current) {
         await queryClient.cancelQueries({ queryKey: ['session', studentId, sessionIdRef.current] })
       }
-      const result = await mutateAsync({ reqStudentId: studentId, data })
+      const result = await mutateAsync({ reqStudentId: studentId, data, readAt })
       return result.id
     } catch {
       return null

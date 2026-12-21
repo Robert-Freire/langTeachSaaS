@@ -4,7 +4,6 @@ import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useAtelierAssistant } from './useAtelierAssistant'
 import type { SessionLog } from '../api/sessionLogs'
-import { SESSION_SAVE_SCOPE } from '../lib/autosaveConstants'
 
 function makeWrapper(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return ({ children }: { children: React.ReactNode }) =>
@@ -710,18 +709,42 @@ describe('useAtelierAssistant', () => {
       expect(onAfterSessionApply).toHaveBeenCalledTimes(1)
     })
 
-    it('waits for a page save that is still running', async () => {
-      const { result, qc } = await setup('session-1')
-      mockApplySession.mockResolvedValue(makeSession())
-      let finishPageSave!: () => void
-      void qc.getMutationCache().build(qc, {
-        scope: SESSION_SAVE_SCOPE, mutationFn: () => new Promise<void>(r => { finishPageSave = r }),
-      }).execute(undefined)
-      let applying!: Promise<unknown>
-      await act(async () => { applying = Promise.resolve(result.current.apply('s0')); await vi.advanceTimersByTimeAsync(10) })
-      expect(mockApplySession).not.toHaveBeenCalled()
-      await act(async () => { finishPageSave(); await applying })
-      expect(mockApplySession).toHaveBeenCalledOnce()
+    it('a card applied on its own during applyAll leaves opening the page to applyAll', async () => {
+      mockCreateSession.mockResolvedValueOnce(makeSession({ id: 'created-1' }))
+      const { result, onAfterSessionApply } = await setup('new')
+      let saved = 0
+      mockApplySession.mockImplementation(async () => {
+        await new Promise(r => setTimeout(r, 50))
+        saved++
+        return makeSession({ id: 'created-1' })
+      })
+      onAfterSessionApply.mockImplementation(() => { expect(saved).toBe(3) })
+      await act(async () => {
+        const both = Promise.all([result.current.applyAll(), result.current.apply('s1')])
+        await vi.runAllTimersAsync()
+        await both
+      })
+      expect(mockApplySession).toHaveBeenCalledTimes(3)
+      expect(onAfterSessionApply).toHaveBeenCalledTimes(1)
+    })
+
+    it('applyAll works again right after a discard, while the old save is still running', async () => {
+      const { result, onAfterSessionApply } = await setup('session-1')
+      let finish!: (s: SessionLog) => void
+      mockApplySession.mockReturnValueOnce(new Promise(r => { finish = r })).mockResolvedValue(makeSession())
+      let first!: Promise<unknown>
+      await act(async () => { first = Promise.resolve(result.current.applyAll()); await vi.advanceTimersByTimeAsync(10) })
+      act(() => { result.current.reset() })
+      mockPropose.mockResolvedValueOnce({ proposals: [{ ...sessionProposals[0], id: 'again' }] })
+      act(() => { result.current.submit('text') })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+      await act(async () => {
+        const second = result.current.applyAll()
+        finish(makeSession())
+        await Promise.all([first, second])
+      })
+      expect(result.current.proposals.map(p => [p.id, p.status])).toEqual([['again', 'applied']])
+      expect(onAfterSessionApply).toHaveBeenCalledTimes(1)
     })
 
     it('applyAll still opens the page when one proposal fails, and the failed one can be retried', async () => {
