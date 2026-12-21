@@ -630,7 +630,7 @@ export default function LogSession() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }) // intentionally no deps: reads doneBusy/handleDone from closure each render
+  }) // intentionally no deps: reads the busy flags and requestDone from closure each render
 
   // Scroll gradient: observe sentinel at bottom of left panel
   // Depends on loading state so the observer attaches after early-return skeleton is replaced by the real DOM
