@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react'
 import { Mic, Square, Upload, Loader2, CheckCircle2, AlertCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { uploadVoiceNote, type VoiceNote } from '../../api/voiceNotes'
@@ -12,6 +12,8 @@ export type RecorderState = 'idle' | 'recording' | 'uploading' | 'done' | 'error
 
 export interface AudioRecorderProps {
   onVoiceNote: (note: VoiceNote) => void
+  /** Reports every state change, so the page can protect a recording that is not saved yet. */
+  onStateChange?: (state: RecorderState) => void
   disabled?: boolean
   autoStart?: boolean
   /**
@@ -26,6 +28,7 @@ export interface AudioRecorderProps {
 
 export function AudioRecorder({
   onVoiceNote,
+  onStateChange,
   disabled,
   autoStart,
   showUploadFallbackLink,
@@ -33,19 +36,23 @@ export function AudioRecorder({
   // Upload lifecycle state (recording state is managed by useMicRecorder)
   const [state, setState] = useState<'idle' | 'uploading' | 'done' | 'error'>('idle')
   const [uploadError, setUploadError] = useState<string | null>(null)
+  // Kept when an upload fails so Try again resends the same audio instead of losing it
+  const [failedUpload, setFailedUpload] = useState<{ file: File; source: 'mic' | 'file' } | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const autoStartedRef = useRef(false)
 
-  const uploadFile = useCallback(async (file: File) => {
+  const uploadFile = useCallback(async (file: File, source: 'mic' | 'file') => {
     setState('uploading')
     setUploadError(null)
     try {
       const note = await uploadVoiceNote(file)
+      setFailedUpload(null)
       setState('done')
       onVoiceNote(note)
     } catch (err) {
       console.error('Voice note upload failed', err)
+      setFailedUpload({ file, source })
       setState('error')
       setUploadError('Upload failed. Please try again.')
     }
@@ -64,8 +71,12 @@ export function AudioRecorder({
     maxDurationSeconds: MAX_RECORDING_SECONDS,
     // warnAtSecondsRemaining=0 (default): warning fires only at the auto-stop second,
     // matching the original "Max duration reached" display at the exact cap.
-    onBlob: uploadFile,
+    onBlob: (file) => uploadFile(file, 'mic'),
   })
+
+  const visibleState: RecorderState = recording ? 'recording' : state
+  // Layout effect: the page must lock in the same paint that shows the recording
+  useLayoutEffect(() => { onStateChange?.(visibleState) }, [visibleState, onStateChange])
 
   // Derive display error from mic error or upload error
   const error = micError === 'permission-denied'
@@ -97,7 +108,7 @@ export function AudioRecorder({
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
-    if (!file || state !== 'idle') return
+    if (!file || (state !== 'idle' && state !== 'error')) return
     e.target.value = ''
 
     if (!ALLOWED_UPLOAD_TYPES.includes(file.type)) {
@@ -105,7 +116,7 @@ export function AudioRecorder({
       return
     }
 
-    uploadFile(file)
+    uploadFile(file, 'file')
   }
 
   function reset() {
@@ -172,7 +183,7 @@ export function AudioRecorder({
 
       {recording && (
         <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="flex items-center gap-1 text-sm text-red-600 font-medium">
               <span className="inline-block h-2 w-2 rounded-full bg-red-500 animate-pulse" />
               Recording {formatDuration(elapsed)}
@@ -240,8 +251,8 @@ export function AudioRecorder({
         </div>
       )}
 
-      {state === 'error' && (
-        <div className="flex items-center gap-2">
+      {state === 'error' && !recording && failedUpload && (
+        <div className="flex flex-wrap items-center gap-2">
           <span className="flex items-center gap-1 text-sm text-destructive">
             <AlertCircle className="h-4 w-4" />
             {error}
@@ -250,10 +261,25 @@ export function AudioRecorder({
             type="button"
             variant="ghost"
             size="sm"
-            onClick={reset}
+            onClick={() => void uploadFile(failedUpload.file, failedUpload.source)}
+            disabled={startInFlight}
             data-testid="retry-button"
           >
             Try again
+          </Button>
+          {/* The failed audio is only replaced once the new one exists */}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              if (failedUpload.source === 'mic') void start()
+              else fileInputRef.current?.click()
+            }}
+            disabled={startInFlight}
+            data-testid="replace-recording-button"
+          >
+            {failedUpload.source === 'mic' ? 'Record again' : 'Choose another file'}
           </Button>
         </div>
       )}

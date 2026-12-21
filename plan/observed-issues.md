@@ -40,3 +40,6 @@ Out-of-scope observations logged by agents during implementation. Each row is so
 
 | #1364 | 2026-05-24 | low | Pre-existing test failures on sprint/groups branch: GrammarFocusCeiling case mismatch (b1.json uses "Pluscuamperfecto" but tests asserted "pluscuamperfecto"); fixed in this PR |
 | #1401 | 2026-05-31 | low | Arch: MapSessionToUpdateRequest and TryDeserialize<T> now duplicated verbatim in GroupSessionLogsController.cs and SessionLogsController.cs. Extract to shared static helper when a third PATCH endpoint is added. |
+| #1418 | 2026-12-21 | low | First login always lands on the dashboard: `ProtectedRoute` calls `loginWithRedirect()` without `returnTo`, so a deep link is lost (expired sessions do keep it) |
+| #1418 | 2026-12-21 | medium | Session log pages keep their two-column layout on phones (390px): the left panel is clipped and the form is squeezed |
+| #1418 | 2026-12-21 | low | The assistant panel discards its own recording when closed or when the tab is hidden, without asking |

@@ -4,6 +4,8 @@ import { vi, describe, it, expect, beforeEach } from 'vitest'
 import { MemoryRouter, createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import AppShell from './AppShell'
+import { RecordingGuardContext } from '@/contexts/recordingGuardContext'
+import type { RecordingPhase } from '@/lib/recordingPhase'
 
 vi.mock('../api/assistant', () => ({
   proposeAssistant: vi.fn().mockResolvedValue({ proposals: [] }),
@@ -493,5 +495,37 @@ describe('AppShell', () => {
     const reopenBtn = document.querySelector('[data-testid="open-assistant-btn"]') as HTMLElement
     await user.click(reopenBtn)
     expect(screen.getByTestId('assistant-empty-state')).toBeInTheDocument()
+  })
+})
+
+describe('AppShell while a session is being recorded', () => {
+  function renderWithPhase(phase: RecordingPhase) {
+    const requestLeave = vi.fn()
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <RecordingGuardContext.Provider value={{ phase, setPhase: vi.fn(), requestLeave }}>
+          <MemoryRouter initialEntries={['/students/123/log-session']}><AppShell /></MemoryRouter>
+        </RecordingGuardContext.Provider>
+      </QueryClientProvider>
+    )
+    return requestLeave
+  }
+
+  beforeEach(() => vi.clearAllMocks())
+
+  it.each(['recording', 'processing'] as const)('disables the assistant while %s', async (phase) => {
+    renderWithPhase(phase)
+    const button = screen.getByTestId('open-assistant-btn')
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(button)
+    await userEvent.keyboard('{Control>}k{/Control}')
+    expect(screen.queryByTestId('assistant-panel')).not.toBeInTheDocument()
+  })
+
+  it('routes logout through the recording question', async () => {
+    const requestLeave = renderWithPhase('recording')
+    await userEvent.click(screen.getByRole('button', { name: /log out/i }))
+    expect(mockLogout).not.toHaveBeenCalled()
+    expect(requestLeave).toHaveBeenCalledWith(expect.any(Function), { unloadsPage: true })
   })
 })
