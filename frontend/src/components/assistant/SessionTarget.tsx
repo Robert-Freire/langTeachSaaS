@@ -7,6 +7,7 @@ interface Props {
   /** The chosen session, 'new', or null when nothing is chosen yet. */
   sessionId: string | null
   session: SessionLog | undefined
+  sessionFailed: boolean
   /** False when the page has no student or group, so there is nowhere to save session notes. */
   hasOwner: boolean
   isGroup: boolean
@@ -21,7 +22,7 @@ interface Props {
 
 /** Names the session the notes go to, or asks the teacher to choose one. */
 export default function SessionTarget({
-  sessionId, session, hasOwner, isGroup, options, listLoading, listFailed, onReloadList, newSessionDate, canChange, onSelect,
+  sessionId, session, sessionFailed, hasOwner, isGroup, options, listLoading, listFailed, onReloadList, newSessionDate, canChange, onSelect,
 }: Props) {
   const newSessionLabel = `New session · ${formatSessionDay(newSessionDate)}`
 
@@ -29,6 +30,14 @@ export default function SessionTarget({
     return (
       <p className="px-3 py-2.5 rounded-xl bg-violet-50 text-xs font-inter text-gray-700" data-testid="session-target-no-owner">
         Open a student or a group to apply session notes.
+      </p>
+    )
+  }
+
+  if (sessionFailed) {
+    return (
+      <p className="px-3 py-2.5 rounded-xl bg-violet-50 text-xs font-inter text-gray-700" role="alert" data-testid="session-target-error">
+        This session could not be loaded. Reload the page to apply these notes.
       </p>
     )
   }

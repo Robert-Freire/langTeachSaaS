@@ -166,11 +166,12 @@ export function useAtelierAssistant(
     const key = ownerKey(owner)
     const existing = newSessionsRef.current.get(key)
     if (existing) return existing
-    const gen = generationRef.current
     const data = { title: 'Session', sessionDate: newSessionDate, previousHomeworkStatus: 'NotApplicable' }
     const creating = (studentId ? createSession(studentId, data) : createGroupSession(groupId!, data)).then(created => {
       queryClient.setQueryData<SessionLog>(sessionQueryKey(owner, created.id), created)
-      if (generationRef.current === gen) onSessionCreated?.(created.id)
+      void queryClient.invalidateQueries({ queryKey: sessionListQueryKey(owner) })
+      // Not after closing the assistant, which forgets this session; a second note does not matter
+      if (newSessionsRef.current.get(key) === creating) onSessionCreated?.(created.id)
       return created.id
     })
     newSessionsRef.current.set(key, creating)

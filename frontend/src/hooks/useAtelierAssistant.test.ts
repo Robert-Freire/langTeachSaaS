@@ -882,6 +882,22 @@ describe('useAtelierAssistant', () => {
       expect(mockApplySession.mock.calls.map(c => [c[0], c[1]])).toEqual([['a', 'a1'], ['b', 'b1']])
     })
 
+    it.each([
+      ['a second note is sent', false, [['a1']]],
+      ['the assistant is closed', true, []],
+    ])('when %s while the session is being created', async (_, close, reported) => {
+      let create!: (s: SessionLog) => void
+      mockCreateSession.mockReturnValueOnce(new Promise(r => { create = r }))
+      mockApplySession.mockResolvedValue(makeSession())
+      const { result, onSessionCreated } = await setup({ studentId: 'a', sessionId: 'new' })
+      let applying!: Promise<unknown>
+      act(() => { applying = Promise.resolve(result.current.apply('s0')) })
+      if (!close) mockPropose.mockResolvedValueOnce({ proposals: [], extractedSessionDate: '2026-06-01' })
+      act(() => { if (close) result.current.reset(); else result.current.submit('second') })
+      await act(async () => { create(makeSession({ id: 'a1' })); await applying; await vi.runAllTimersAsync() })
+      expect(onSessionCreated.mock.calls).toEqual(reported)
+    })
+
     it('can be retried when the session could not be created', async () => {
       mockCreateSession.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(makeSession({ id: 'a1' }))
       mockApplySession.mockResolvedValue(makeSession())

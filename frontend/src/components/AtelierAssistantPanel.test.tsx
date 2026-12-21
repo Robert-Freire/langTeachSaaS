@@ -912,14 +912,15 @@ describe('AtelierAssistantPanel', () => {
       expect(screen.queryByTestId('session-target-change')).not.toBeInTheDocument()
     })
 
-    it('waits for the open session, and still allows Apply when it cannot be loaded', async () => {
+    it('blocks Apply while the open session loads, and says when it cannot be loaded', async () => {
       let fail!: (e: Error) => void
       vi.mocked(getSession).mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
-      renderPanel({ ...base, sessionId: 'a', sessionPageOpen: true, proposals: [{ ...homework, oldValue: 'Del servidor' }] })
+      renderPanel({ ...base, sessionId: 'a', sessionPageOpen: true })
       expect(screen.getByTestId('apply-btn-hw')).toBeDisabled()
       await act(async () => { fail(new Error('offline')) })
-      await waitFor(() => expect(screen.getByTestId('apply-btn-hw')).toBeEnabled())
-      expect(screen.getByTestId('proposal-value-hw')).toHaveTextContent('Del servidor → Diez deseos')
+      expect(await screen.findByTestId('session-target-error')).toBeInTheDocument()
+      expect(screen.getByTestId('apply-btn-hw')).toBeDisabled()
+      expect(screen.getByTestId('apply-all-btn')).toBeDisabled()
     })
 
     it.each([

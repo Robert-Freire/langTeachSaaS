@@ -48,6 +48,6 @@ export function useSessionTarget({ owner, sessionId, isOpenPage, date, enabled }
     listFailed: list.isError && !list.data,
     reloadList: () => { void list.refetch() },
     session: existingId ? target.data : undefined,
-    sessionLoading: target.isLoading,
+    sessionFailed: !!existingId && target.isError && !target.data,
   }
 }

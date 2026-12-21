@@ -704,6 +704,8 @@ Shown above the proposal cards whenever a note proposes session changes. It has 
 
 **Old values.** Once an existing session is the target, each card whose field already has text shows ~~old~~ → new. Topic tags are shown as text, never as JSON. An applied card keeps the text it replaced.
 
+**The open session cannot be loaded:** one sentence, and Apply stays disabled, because the cards cannot show what they would replace.
+
 **No student or group on the page:** one sentence, no buttons.
 
 ### 11.20 GroupAvatarCluster

@@ -97,7 +97,8 @@ export default function AtelierAssistantPanel({
     date: newSessionDate,
     enabled: open && sessionProposals.length > 0,
   })
-  const sessionNotReady = !hasOwner || !sessionId || target.sessionLoading
+  // Without the saved text the cards cannot show what they would replace
+  const sessionNotReady = !hasOwner || !sessionId || (sessionId !== 'new' && !target.session)
   // Changing it now would split the note over two sessions, or leave the one just created empty
   const targetFixed = sessionPageOpen
     || sessionProposals.some(p => p.status === 'applying' || p.status === 'applied')
@@ -460,6 +461,7 @@ export default function AtelierAssistantPanel({
                       <SessionTarget
                         sessionId={sessionId ?? null}
                         session={target.session}
+                        sessionFailed={target.sessionFailed}
                         hasOwner={hasOwner}
                         isGroup={!studentId}
                         options={target.options}
