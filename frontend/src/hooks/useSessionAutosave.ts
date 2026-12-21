@@ -13,6 +13,8 @@ interface UseSessionAutosaveResult {
    * Reads form state from `getFormData.current()` at save time.
    */
   scheduleTextSave: () => void
+  /** True if this server version of the session came from one of this page's own saves. */
+  isOwnSave: (updatedAt: string) => boolean
   /**
    * Fire a save immediately, bypassing the debounce.
    * Pass `override` to merge extra fields on top of what `getFormData.current()` returns.
@@ -48,6 +50,7 @@ export function useSessionAutosave(
   const sessionIdRef = useRef<string | null>(initialSessionId ?? null)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const ownSavesRef = useRef<Set<string>>(new Set())
 
   // Seed session ID for edit mode once it becomes available (initialSessionId
   // may arrive after mount when the page fetches session data asynchronously).
@@ -72,6 +75,8 @@ export function useSessionAutosave(
     retry: MAX_RETRIES,
     retryDelay: RETRY_DELAY_MS,
     onSuccess: (updated) => {
+      // Recorded before the cache write, so the page can recognise its own save coming back
+      ownSavesRef.current.add(updated.updatedAt)
       // Keep RQ cache in sync with the authoritative server response so that
       // navigating away and back (or any other consumer of these keys) sees
       // fresh data without an extra refetch. Without this, clicking back +
@@ -142,5 +147,7 @@ export function useSessionAutosave(
     return doSave(override)
   }, [studentId, doSave])
 
-  return { status, sessionId, lastSavedAt, scheduleTextSave, saveNow }
+  const isOwnSave = useCallback((updatedAt: string) => ownSavesRef.current.has(updatedAt), [])
+
+  return { status, sessionId, lastSavedAt, scheduleTextSave, saveNow, isOwnSave }
 }

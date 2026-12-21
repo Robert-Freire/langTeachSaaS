@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -95,8 +95,7 @@ const SAMPLE_SESSION: SessionLog = {
   hasVoiceNote: false,
 }
 
-function renderEditMode() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function renderEditMode(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[`/groups/${GROUP_ID}/sessions/${SESSION_ID}/edit`]}>
@@ -139,6 +138,29 @@ describe('GroupLogSession', () => {
     expect(screen.getByTestId('actual-content')).toHaveValue('Practised the present subjunctive with role-play.')
     expect(screen.getByTestId('homework-assigned')).toHaveValue('Workbook page 42')
     expect(groupsApi.getGroupSession).toHaveBeenCalledWith(GROUP_ID, SESSION_ID)
+  })
+
+  it('the next save keeps every field the assistant applied, and the edits already saved (#1419)', async () => {
+    vi.mocked(groupsApi.getGroupSession).mockResolvedValue({ ...SAMPLE_SESSION, duration: 60 })
+    vi.mocked(groupsApi.updateGroupSession).mockResolvedValue({ ...SAMPLE_SESSION, updatedAt: '2026-04-15T11:00:00Z' })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderEditMode(client)
+    await screen.findByTestId('session-time')
+    fireEvent.change(screen.getByTestId('homework-assigned'), { target: { value: 'Teacher homework' } })
+    await waitFor(() => expect(groupsApi.updateGroupSession).toHaveBeenCalledTimes(1), { timeout: 2000 })
+
+    const applied = { ...{
+      title: 'Applied title', actualContent: 'Applied content', generalNotes: 'Applied notes',
+      homeworkAssigned: 'Applied homework', nextSessionTopics: 'Applied topics', duration: 75,
+      topicTags: '[{"tag":"subjuntivo","category":"grammar"}]',
+    }, homeworkAssigned: 'Teacher homework' }
+    await act(async () => {
+      client.setQueryData(['group-session', GROUP_ID, SESSION_ID], { ...SAMPLE_SESSION, ...applied, updatedAt: '2026-04-15T12:00:00Z' })
+    })
+    await waitFor(() => expect(screen.getByTestId('duration-other')).toHaveValue(75))
+    fireEvent.change(screen.getByTestId('session-time'), { target: { value: '17:15' } })
+    await waitFor(() => expect(groupsApi.updateGroupSession).toHaveBeenCalledTimes(2), { timeout: 2000 })
+    expect(vi.mocked(groupsApi.updateGroupSession).mock.lastCall![2]).toMatchObject(applied)
   })
 
   it('edit mode: clicking Back with no edits navigates to the Sessions tab without a discard prompt', async () => {

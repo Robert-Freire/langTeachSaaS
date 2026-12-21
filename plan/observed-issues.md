@@ -45,3 +45,6 @@ Out-of-scope observations logged by agents during implementation. Each row is so
 | #1418 | 2026-12-21 | low | The assistant panel discards its own recording when closed or when the tab is hidden, without asking |
 | #1418 | 2026-12-21 | medium | Delete confirmations show an indigo button instead of red: `className="bg-red-600"` on `AlertDialogAction` is covered by the default variant's gradient. Use `variant="destructive"` (Lessons, LessonEditor, StudentForm, GroupForm, CourseDetail, SessionHistoryTab) |
 | #1418 | 2026-12-21 | low | Resending a voice note whose first upload reached the server but whose reply was lost stores a second blob and note (CodeRabbit, PR #1420). Needs an idempotency key on POST /api/voice-notes |
+| #1419 | 2026-12-21 | P2 | 11 session e2e specs fail on the hotfix branch with and without #1419 (session-log.spec.ts: 4, session-log-voice.spec.ts: 5, session-log-form-quality.spec.ts: 2); at least one expects a colour class the app no longer uses |
+| #1419 | 2026-12-21 | P2 | `useAtelierAssistant`: if creating the new session fails once, the rejected promise is kept, so every retry fails until the assistant is closed |
+| #1419 | 2026-12-21 | P3 | Using the assistant's "New session" from the log-session page, where autosave has already created a session, leaves two sessions |

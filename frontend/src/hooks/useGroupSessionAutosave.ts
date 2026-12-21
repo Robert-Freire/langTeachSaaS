@@ -9,6 +9,8 @@ interface UseGroupSessionAutosaveResult {
   sessionId: string | null
   lastSavedAt: string | null
   scheduleTextSave: () => void
+  /** True if this server version of the session came from one of this page's own saves. */
+  isOwnSave: (updatedAt: string) => boolean
   saveNow: (override?: Partial<CreateSessionLogRequest>) => Promise<string | null>
 }
 
@@ -25,6 +27,7 @@ export function useGroupSessionAutosave(
   const sessionIdRef = useRef<string | null>(initialSessionId ?? null)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const ownSavesRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
     if (initialSessionId && !sessionIdRef.current) {
@@ -47,6 +50,8 @@ export function useGroupSessionAutosave(
     retry: MAX_RETRIES,
     retryDelay: RETRY_DELAY_MS,
     onSuccess: (updated) => {
+      // Recorded before the cache write, so the page can recognise its own save coming back
+      ownSavesRef.current.add(updated.updatedAt)
       if (groupId) {
         queryClient.setQueryData<SessionLog[]>(['group-sessions', groupId], (list) =>
           list
@@ -112,5 +117,7 @@ export function useGroupSessionAutosave(
     return doSave(override)
   }, [groupId, doSave])
 
-  return { status, sessionId, lastSavedAt, scheduleTextSave, saveNow }
+  const isOwnSave = useCallback((updatedAt: string) => ownSavesRef.current.has(updatedAt), [])
+
+  return { status, sessionId, lastSavedAt, scheduleTextSave, saveNow, isOwnSave }
 }

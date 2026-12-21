@@ -1053,6 +1053,32 @@ describe('LogSession — edit mode', () => {
     })
   })
 
+  it('the next save keeps every field the assistant applied (#1419)', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[`/students/${STUDENT_ID}/sessions/${SESSION_ID}/edit`]}>
+          <Routes>
+            <Route path="/students/:id/sessions/:sessionId/edit" element={<LogSession />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    await screen.findByTestId('log-session-title-input')
+    const applied = {
+      title: 'Applied title', actualContent: 'Applied content', generalNotes: 'Applied notes',
+      homeworkAssigned: 'Applied homework', nextSessionTopics: 'Applied topics', duration: 75,
+      topicTags: '[{"tag":"subjuntivo","category":"grammar"}]',
+    }
+    await act(async () => {
+      client.setQueryData(['session', STUDENT_ID, SESSION_ID], { ...EDIT_SESSION, ...applied, updatedAt: '2026-04-01T12:00:00Z' })
+    })
+    await waitFor(() => expect(screen.getByTestId('duration-other')).toHaveValue(75))
+    fireEvent.change(screen.getByTestId('session-time'), { target: { value: '17:15' } })
+    await waitFor(() => expect(sessionLogsApi.updateSession).toHaveBeenCalled(), { timeout: 2000 })
+    expect(vi.mocked(sessionLogsApi.updateSession).mock.lastCall![2]).toMatchObject(applied)
+  })
+
   it('syncs title field when query refetches with new server value (Atelier Apply flow)', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
