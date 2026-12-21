@@ -2,7 +2,7 @@ import { useRef, useState, useCallback, useEffect } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type CreateSessionLogRequest, type SessionLog } from '../api/sessionLogs'
 import { createGroupSession, updateGroupSession } from '../api/groups'
-import { type SaveStatus, DEBOUNCE_MS, IDLE_RESET_MS, RETRY_DELAY_MS, MAX_RETRIES } from '../lib/autosaveConstants'
+import { type SaveStatus, DEBOUNCE_MS, IDLE_RESET_MS, RETRY_DELAY_MS, MAX_RETRIES, SESSION_SAVE_SCOPE } from '../lib/autosaveConstants'
 
 interface UseGroupSessionAutosaveResult {
   status: SaveStatus
@@ -47,12 +47,15 @@ export function useGroupSessionAutosave(
       }
       return updateGroupSession(reqGroupId, sessionIdRef.current, data)
     },
+    scope: SESSION_SAVE_SCOPE,
     retry: MAX_RETRIES,
     retryDelay: RETRY_DELAY_MS,
     onSuccess: (updated) => {
       // Recorded before the cache write, so the page can recognise its own save coming back
       ownSavesRef.current.add(updated.updatedAt)
       if (groupId) {
+        // The page compares later server versions with this one to see what the teacher changed
+        queryClient.setQueryData<SessionLog>(['group-session', groupId, updated.id], updated)
         queryClient.setQueryData<SessionLog[]>(['group-sessions', groupId], (list) =>
           list
             ? list.some(s => s.id === updated.id)

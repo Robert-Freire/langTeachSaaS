@@ -1,7 +1,7 @@
 import { useRef, useState, useCallback, useEffect } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { createSession, updateSession, type CreateSessionLogRequest, type SessionLog } from '../api/sessionLogs'
-import { type SaveStatus, DEBOUNCE_MS, IDLE_RESET_MS, RETRY_DELAY_MS, MAX_RETRIES } from '../lib/autosaveConstants'
+import { type SaveStatus, DEBOUNCE_MS, IDLE_RESET_MS, RETRY_DELAY_MS, MAX_RETRIES, SESSION_SAVE_SCOPE } from '../lib/autosaveConstants'
 
 interface UseSessionAutosaveResult {
   status: SaveStatus
@@ -72,6 +72,7 @@ export function useSessionAutosave(
       }
       return updateSession(reqStudentId, sessionIdRef.current, data)
     },
+    scope: SESSION_SAVE_SCOPE,
     retry: MAX_RETRIES,
     retryDelay: RETRY_DELAY_MS,
     onSuccess: (updated) => {

@@ -140,20 +140,20 @@ describe('GroupLogSession', () => {
     expect(groupsApi.getGroupSession).toHaveBeenCalledWith(GROUP_ID, SESSION_ID)
   })
 
-  it('the next save keeps every field the assistant applied, and the edits already saved (#1419)', async () => {
+  it('the next save keeps every field the assistant applied, also one the teacher had changed and saved (#1419)', async () => {
     vi.mocked(groupsApi.getGroupSession).mockResolvedValue({ ...SAMPLE_SESSION, duration: 60 })
-    vi.mocked(groupsApi.updateGroupSession).mockResolvedValue({ ...SAMPLE_SESSION, updatedAt: '2026-04-15T11:00:00Z' })
+    vi.mocked(groupsApi.updateGroupSession).mockResolvedValue({ ...SAMPLE_SESSION, homeworkAssigned: 'Teacher homework', updatedAt: '2026-04-15T11:00:00Z' })
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     renderEditMode(client)
     await screen.findByTestId('session-time')
     fireEvent.change(screen.getByTestId('homework-assigned'), { target: { value: 'Teacher homework' } })
     await waitFor(() => expect(groupsApi.updateGroupSession).toHaveBeenCalledTimes(1), { timeout: 2000 })
 
-    const applied = { ...{
+    const applied = {
       title: 'Applied title', actualContent: 'Applied content', generalNotes: 'Applied notes',
       homeworkAssigned: 'Applied homework', nextSessionTopics: 'Applied topics', duration: 75,
       topicTags: '[{"tag":"subjuntivo","category":"grammar"}]',
-    }, homeworkAssigned: 'Teacher homework' }
+    }
     await act(async () => {
       client.setQueryData(['group-session', GROUP_ID, SESSION_ID], { ...SAMPLE_SESSION, ...applied, updatedAt: '2026-04-15T12:00:00Z' })
     })

@@ -17,6 +17,7 @@ export type { NewSessionData, NewStudentData }
 import { createStudent } from '../api/students'
 import { createSession, type SessionLog } from '../api/sessionLogs'
 import { createGroupSession } from '../api/groups'
+import { SESSION_SAVE_SCOPE } from '../lib/autosaveConstants'
 import { normalizeLanguage, normalizeLanguages } from '../lib/extractionNormalizer'
 
 export type ProposalStatus = 'proposed' | 'applying' | 'applied' | 'dismissed' | 'error'
@@ -65,9 +66,7 @@ export function useAtelierAssistant(
   const newlyCreatedSessionRef = useRef<string | null>(null)
   // In-flight guard: concurrent apply() calls share this promise instead of each calling createSession
   const creatingSessionPromiseRef = useRef<Promise<string> | null>(null)
-  // Session PATCHes run one after another: each rewrites the whole row on the server, and the
-  // responses must reach the cache in order
-  const sessionWritesRef = useRef<Promise<unknown>>(Promise.resolve())
+  const applyAllRunningRef = useRef(false)
   // Extracted session date+time from the most recent propose response (e.g. "2026-05-10T13:00")
   const extractedSessionDateRef = useRef<string | null>(null)
 
@@ -142,17 +141,18 @@ export function useAtelierAssistant(
   /**
    * PATCHes a session and puts the response in the cache the session page reads from, so its form
    * has the new value before the page saves again. A reload that is still in flight is older than
-   * this response, so it is cancelled.
+   * this response, so it is cancelled. The scope makes it wait for any other session save.
    */
-  const patchSession = useCallback((queryKey: string[], patch: () => Promise<SessionLog>) => {
-    const write = sessionWritesRef.current.then(async () => {
-      const updated = await patch()
-      await queryClient.cancelQueries({ queryKey })
-      queryClient.setQueryData<SessionLog>(queryKey, updated)
-    })
-    sessionWritesRef.current = write.catch(() => { /* reported by the caller; the next write still runs */ })
-    return write
-  }, [queryClient])
+  const patchSession = useCallback((queryKey: string[], patch: () => Promise<SessionLog>) => (
+    queryClient.getMutationCache().build(queryClient, {
+      scope: SESSION_SAVE_SCOPE,
+      mutationFn: async () => {
+        const updated = await patch()
+        await queryClient.cancelQueries({ queryKey })
+        queryClient.setQueryData<SessionLog>(queryKey, updated)
+      },
+    }).execute(undefined)
+  ), [queryClient])
 
   /** Applies one proposal. Returns the id of the student session it changed, or null. */
   const applyOne = useCallback(async (id: string): Promise<string | null> => {
@@ -330,13 +330,20 @@ export function useAtelierAssistant(
   }, [updateProposal])
 
   const applyAll = useCallback(async () => {
+    // A second click must not start a batch that could open the page before the first has finished
+    if (applyAllRunningRef.current) return
+    applyAllRunningRef.current = true
     const pending = proposalsRef.current.filter(p =>
       p.status === 'proposed' && !(p.type === 'session' && !sessionId)
     )
     const gen = generationRef.current
     let changedSessionId: string | null = null
-    for (const p of pending) {
-      changedSessionId = await applyOne(p.id) ?? changedSessionId
+    try {
+      for (const p of pending) {
+        changedSessionId = await applyOne(p.id) ?? changedSessionId
+      }
+    } finally {
+      applyAllRunningRef.current = false
     }
     // Only now, with every proposal saved, may the session page open (#1419)
     if (changedSessionId && generationRef.current === gen) onAfterSessionApply?.(changedSessionId)

@@ -4,6 +4,7 @@ import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useAtelierAssistant } from './useAtelierAssistant'
 import type { SessionLog } from '../api/sessionLogs'
+import { SESSION_SAVE_SCOPE } from '../lib/autosaveConstants'
 
 function makeWrapper(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return ({ children }: { children: React.ReactNode }) =>
@@ -690,6 +691,39 @@ describe('useAtelierAssistant', () => {
       expect(onAfterSessionApply.mock.calls).toEqual([['created-1']])
     })
 
+    it('a second applyAll while the first is running does nothing', async () => {
+      mockCreateSession.mockResolvedValueOnce(makeSession({ id: 'created-1' }))
+      const { result, onAfterSessionApply } = await setup('new')
+      let saved = 0
+      mockApplySession.mockImplementation(async () => {
+        await new Promise(r => setTimeout(r, 50))
+        saved++
+        return makeSession({ id: 'created-1' })
+      })
+      onAfterSessionApply.mockImplementation(() => { expect(saved).toBe(3) })
+      await act(async () => {
+        const both = Promise.all([result.current.applyAll(), result.current.applyAll()])
+        await vi.runAllTimersAsync()
+        await both
+      })
+      expect(mockApplySession).toHaveBeenCalledTimes(3)
+      expect(onAfterSessionApply).toHaveBeenCalledTimes(1)
+    })
+
+    it('waits for a page save that is still running', async () => {
+      const { result, qc } = await setup('session-1')
+      mockApplySession.mockResolvedValue(makeSession())
+      let finishPageSave!: () => void
+      void qc.getMutationCache().build(qc, {
+        scope: SESSION_SAVE_SCOPE, mutationFn: () => new Promise<void>(r => { finishPageSave = r }),
+      }).execute(undefined)
+      let applying!: Promise<unknown>
+      await act(async () => { applying = Promise.resolve(result.current.apply('s0')); await vi.advanceTimersByTimeAsync(10) })
+      expect(mockApplySession).not.toHaveBeenCalled()
+      await act(async () => { finishPageSave(); await applying })
+      expect(mockApplySession).toHaveBeenCalledOnce()
+    })
+
     it('applyAll still opens the page when one proposal fails, and the failed one can be retried', async () => {
       mockCreateSession.mockResolvedValueOnce(makeSession({ id: 'created-1' }))
       const { result, onAfterSessionApply } = await setup('new')
@@ -717,7 +751,7 @@ describe('useAtelierAssistant', () => {
       let finish!: (s: SessionLog) => void
       mockApplySession.mockReturnValueOnce(new Promise(r => { finish = r }))
       let applying!: Promise<unknown>
-      await act(async () => { applying = Promise.resolve(result.current.applyAll()); await vi.runAllTimersAsync() })
+      await act(async () => { applying = Promise.resolve(result.current.applyAll()); await vi.advanceTimersByTimeAsync(10) })
       act(() => { result.current.reset() })
       await act(async () => { finish(makeSession({ id: 'created-1' })); await applying })
       expect(mockApplySession).toHaveBeenCalledTimes(1)

@@ -156,6 +156,36 @@ test.describe('Apply all', () => {
     await expectAllKept(page, target)
   })
 
+  test('open group session: an applied value replaces one the teacher had already saved', async () => {
+    const target = await openSession(page, `/groups/${await newGroup(page)}`)
+    await mockAssistant(page, 400)
+    const saved = page.waitForResponse(r => r.request().method() === 'PUT' && r.ok())
+    await page.getByTestId('homework-assigned').fill('Deberes anteriores.')
+    await saved
+    await applyAll(page, `session-picker-row-${target.id}`)
+    await expectAllKept(page, target)
+  })
+
+  test('a slow page save does not overwrite an applied field', async () => {
+    const target = await openSession(page, `/students/${await newStudent(page)}`)
+    await mockAssistant(page, 0)
+    // Registered last, so it sees the page's save first
+    await page.route(/\/api\/students\/[^/]+\/sessions\/[^/]+$/, async route => {
+      if (route.request().method() === 'PUT') await new Promise(r => setTimeout(r, 4000))
+      await route.fallback()
+    })
+    const pageSave = page.waitForResponse(r => r.request().method() === 'PUT' && r.ok())
+    // The AI takes seconds to answer, so a real page save has always started before anything is applied
+    const pageSaveStarted = page.waitForRequest(r => r.method() === 'PUT')
+    await page.getByTestId('session-time').fill('17:15')
+    await pageSaveStarted
+    await applyAll(page)
+    await pageSave
+    expect(await readSession(page, target.api)).toEqual(APPLIED)
+    await closeAssistant(page)
+    await expectFormShowsApplied(page)
+  })
+
   test('what the teacher typed is kept next to an applied field', async () => {
     const target = await openSession(page, `/students/${await newStudent(page)}`)
     await mockAssistant(page, 400, 'homeworkAssigned')
