@@ -17,6 +17,8 @@ const NEW = {
   topicTags: JSON.stringify([{ tag: 'subjuntivo', category: 'grammar' }]),
 }
 const EDITED_TITLE = 'Subjuntivo, corregido por el profesor'
+const LONG_TITLE = 'Pretérito imperfecto e indefinido en narraciones de la infancia, con repaso de marcadores temporales y conectores'
+const LONG_HOMEWORK = `Ver https://example.com/${'ejercicios'.repeat(8)} y ${'escribir otra frase con cada verbo, '.repeat(12)}fin.`
 const OLD_HOMEWORK = 'Leer el capítulo tres y contestar las preguntas de la página cuarenta y dos.'
 
 function day(offset: number) {
@@ -84,7 +86,7 @@ for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['p
       const today = await newSession(page, home, {
         sessionDate: day(0), homeworkAssigned: OLD_HOMEWORK, duration: 50, topicTags: JSON.stringify([{ tag: 'ser' }, { tag: 'estar' }]),
       })
-      const before = await newSession(page, home, { sessionDate: day(-4), title: 'Pretérito', homeworkAssigned: 'Hacer la redacción.' })
+      const before = await newSession(page, home, { sessionDate: day(-4), title: LONG_TITLE, homeworkAssigned: LONG_HOMEWORK })
       for (const later of [7, 14, 21]) await newSession(page, home, { sessionDate: day(later) })
 
       await sendNote(page, home)
@@ -110,7 +112,9 @@ for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['p
       await expect(value(page, 'title')).toHaveText(EDITED_TITLE)
       await page.getByTestId(`session-picker-row-${before}`).click()
       await expect(target(page)).toContainText('Pretérito')
-      await expect(value(page, 'homeworkAssigned')).toHaveText(`Hacer la redacción. → ${NEW.homeworkAssigned}`)
+      await expect(value(page, 'homeworkAssigned')).toHaveText(`${LONG_HOMEWORK} → ${NEW.homeworkAssigned}`)
+      expect(await page.getByTestId('assistant-transcription-view').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+      await shot('6-long-texts')
 
       await page.getByTestId('session-target-change').click()
       await page.getByTestId('session-picker-new').click()

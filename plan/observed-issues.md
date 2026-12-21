@@ -51,3 +51,4 @@ Out-of-scope observations logged by agents during implementation. Each row is so
 | #1422 | 2026-12-21 | low | With a group session open, the assistant does not tell the API a session is open (students do), so the AI may also propose scheduling a new session |
 | #1422 | 2026-12-21 | low | Modify on a Topic Tags card in the assistant edits raw JSON |
 | #1422 | 2026-12-21 | low | `verify-1390-group-assistant.spec.ts` looks for `fab-assistant-btn`, which the app no longer has, so its first test always fails |
+| #1422 | 2026-12-21 | low | Session page, "Last session" box: a very long web address in the homework spills out of the box |
