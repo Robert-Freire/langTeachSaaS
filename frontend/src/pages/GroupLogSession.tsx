@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -29,6 +29,7 @@ import { suggestTopicTags } from '@/lib/suggestTopicTags'
 import { formatDate as formatDateUtil, relativeTime, todayLocalDateStr } from '@/utils/formatDate'
 import { getInitials } from '@/utils/nameUtils'
 import { useGroupSessionAutosave } from '@/hooks/useGroupSessionAutosave'
+import { useSessionRecordingGuard } from '@/hooks/useSessionRecordingGuard'
 import { logger } from '@/lib/logger'
 
 const PULSE_TIMEOUT_MS = 2800
@@ -138,6 +139,11 @@ export default function GroupLogSession() {
   const [rawExtractionJson, setRawExtractionJson] = useState<string | undefined>()
   const [sessionTitle, setSessionTitle] = useState<string | undefined>()
   const [isExtracting, setIsExtracting] = useState(false)
+  // While a recording is on or being processed the page is locked; until it is saved, leaving asks first
+  const {
+    busy: recordingBusy, atRisk: recordingAtRisk, statusText: recordingStatus,
+    onRecorderStateChange, requestLeave,
+  } = useSessionRecordingGuard(isExtracting)
   const [extractionError, setExtractionError] = useState<string | null>(null)
 
   const [pulsingFields, setPulsingFields] = useState<Set<string>>(new Set())
@@ -211,6 +217,7 @@ export default function GroupLogSession() {
     if (!editSession) return
     if (initializedForIdRef.current === editSession.id) return
     const [datePart, timePart] = (editSession.sessionDate ?? '').split('T')
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setSessionDate(datePart || todayISO())
     setSessionTime(timePart?.slice(0, 5) || nowTimeHHMM())
     setActualContent(editSession.actualContent ?? '')
@@ -328,6 +335,19 @@ export default function GroupLogSession() {
     void saveNow(override)
   }
 
+  function requestDone() {
+    requestLeave(handleDone)
+  }
+
+  function requestBack() {
+    if (!recordingAtRisk) {
+      void handleBack()
+      return
+    }
+    // The recording question replaces the discard bar: one question is enough.
+    requestLeave(isEditMode ? handleBack : () => navigate(doneNavTarget))
+  }
+
   async function handleBack() {
     if (isEditMode) {
       // Edit mode: autosave persists every change to the existing session, so there is
@@ -440,17 +460,16 @@ export default function GroupLogSession() {
     setNewFollowups(prev => prev.filter((_, i) => i !== idx))
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !doneBusy) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !doneBusy && !recordingBusy) {
         e.preventDefault()
-        void handleDone()
+        requestDone()
       }
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doneBusy])
+  }) // intentionally no deps: reads the busy flags and requestDone from closure each render
 
   // Scroll gradient
   useEffect(() => {
@@ -645,7 +664,7 @@ export default function GroupLogSession() {
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={handleBack}
+              onClick={requestBack}
               disabled={doneBusy}
               className="p-1.5 rounded-lg text-zinc-400 hover:text-[#1A1B22] hover:bg-[#F4F2FD] transition-colors disabled:opacity-40"
               aria-label="Back to group"
@@ -672,13 +691,16 @@ export default function GroupLogSession() {
               )}
             </span>
 
-            <div className="ml-auto">
+            <div className="ml-auto flex items-center gap-3">
+              <span role="status" className="text-xs text-zinc-500 text-right" data-testid="recording-status">
+                {recordingStatus}
+              </span>
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={handleDone}
-                disabled={doneBusy}
+                onClick={requestDone}
+                disabled={doneBusy || recordingBusy}
                 data-testid="done-btn"
               >
                 {isDone ? 'Saving...' : 'Done'}
@@ -718,6 +740,7 @@ export default function GroupLogSession() {
                 size="sm"
                 variant="ghost"
                 onClick={handleUndoExtraction}
+                disabled={recordingBusy}
                 className="text-indigo-700 hover:text-indigo-900 hover:bg-indigo-100 shrink-0 h-7 px-2"
                 data-testid="undo-extraction-btn"
               >
@@ -742,15 +765,18 @@ export default function GroupLogSession() {
 
           {/* Voice recorder */}
           <div
-            className="flex items-center gap-3 rounded-xl px-4 py-3"
+            className="flex flex-wrap items-center gap-3 rounded-xl px-4 py-3"
             style={{ background: '#EEF0FD' }}
             data-testid="voice-recorder-section"
           >
-            <div className="flex-1 min-w-0">
+            <div className="flex-1 min-w-[min(14rem,100%)]">
               <p className="text-sm font-medium text-indigo-800">Record your session</p>
               <p className="text-xs text-indigo-600/70">Speak freely. The recording will be transcribed and used to fill in all the fields below.</p>
             </div>
             <AudioRecorder
+              onStateChange={onRecorderStateChange}
+              // One recording at a time: a second one would unlock the page when the first analysis ends
+              disabled={isExtracting}
               onVoiceNote={(note) => {
                 setVoiceNoteId(note.id)
                 setExtractionError(null)
@@ -899,6 +925,11 @@ export default function GroupLogSession() {
             <p className="px-1 text-xs text-red-500" data-testid="extraction-error">{extractionError}</p>
           )}
 
+          <fieldset
+            disabled={recordingBusy}
+            className="min-w-0 space-y-6 transition-opacity disabled:opacity-60"
+            data-testid="session-fields"
+          >
           {/* Metadata bar */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl px-4 py-3" style={{ background: '#F4F2FD' }}>
             <div className="space-y-1">
@@ -1271,6 +1302,8 @@ export default function GroupLogSession() {
               </div>
             </div>
           )}
+
+          </fieldset>
 
           {doneError && (
             <div className="rounded-lg px-4 py-3 bg-red-50 text-sm text-red-700" data-testid="done-error">{doneError}</div>

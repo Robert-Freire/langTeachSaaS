@@ -12,6 +12,8 @@ import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
 import AtelierAssistantPanel from '@/components/AtelierAssistantPanel'
 import { useAtelierAssistant } from '@/hooks/useAtelierAssistant'
+import { useRecordingGuard } from '@/contexts/recordingGuardContext'
+import { isRecordingBusy } from '@/lib/recordingPhase'
 import { getStudent } from '@/api/students'
 
 const mainNavItems = [
@@ -31,17 +33,19 @@ function getEffectiveNavPath(location: ReturnType<typeof useLocation>): string {
   return location.pathname
 }
 
-function NavLink({ to, label, icon: Icon, location }: {
+function NavLink({ to, label, icon: Icon, location, onNavigate }: {
   to: string
   label: string
   icon: ElementType
   location: ReturnType<typeof useLocation>
+  onNavigate?: () => void
 }) {
   const effectivePath = getEffectiveNavPath(location)
   const active = effectivePath === to || (to !== '/' && effectivePath.startsWith(`${to}/`))
   return (
     <Link
       to={to}
+      onClick={onNavigate}
       className={cn(
         'flex items-center gap-3 py-2.5 pl-4 pr-3 text-base font-medium font-inter transition-colors',
         active
@@ -55,11 +59,12 @@ function NavLink({ to, label, icon: Icon, location }: {
   )
 }
 
-function SidebarContent({ user, initials, logout, location }: {
+function SidebarContent({ user, initials, onLogout, location, onNavigate }: {
   user: ReturnType<typeof useAuth0>['user']
   initials: string
-  logout: ReturnType<typeof useAuth0>['logout']
+  onLogout: () => void
   location: ReturnType<typeof useLocation>
+  onNavigate?: () => void
 }) {
   return (
     <>
@@ -77,14 +82,14 @@ function SidebarContent({ user, initials, logout, location }: {
       {/* Main nav */}
       <nav className="flex-1 overflow-y-auto px-3 space-y-0.5">
         {mainNavItems.map(({ to, label, icon }) => (
-          <NavLink key={to} to={to} label={label} icon={icon} location={location} />
+          <NavLink key={to} to={to} label={label} icon={icon} location={location} onNavigate={onNavigate} />
         ))}
       </nav>
 
       {/* Bottom: Settings + teacher profile with tucked logout */}
       <div className="px-3 py-4 space-y-3 mt-auto">
         <div className="pt-2 space-y-0.5">
-          <NavLink to="/settings" label="Settings" icon={Settings} location={location} />
+          <NavLink to="/settings" label="Settings" icon={Settings} location={location} onNavigate={onNavigate} />
         </div>
         <div className="bg-white rounded-xl p-3 flex items-center gap-3" data-testid="teacher-profile-card">
           <Avatar className="h-9 w-9 shrink-0">
@@ -96,7 +101,7 @@ function SidebarContent({ user, initials, logout, location }: {
             <span className="text-[0.6875rem] font-bold uppercase tracking-[0.05em] text-zinc-400 font-inter">Teacher</span>
           </div>
           <button
-            onClick={() => logout({ logoutParams: { returnTo: window.location.origin } })}
+            onClick={onLogout}
             aria-label="Log out"
             title="Log out"
             className="text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors p-1.5 rounded-lg shrink-0"
@@ -149,7 +154,12 @@ export default function AppShell() {
   const studentId = extractStudentId(location.pathname)
   const sessionId = extractSessionId(location.pathname)
   const groupId = extractGroupId(location.pathname)
-  const atelierEnabled = isAtelierEnabled(location.pathname)
+  const { phase: recordingPhase, requestLeave } = useRecordingGuard()
+  const recordingBusy = isRecordingBusy(recordingPhase)
+  const atelierEnabled = isAtelierEnabled(location.pathname) && !recordingBusy
+  const atelierDisabledReason = recordingBusy
+    ? 'Available once the recording is finished'
+    : 'Open a student, session, or group to use the assistant'
   const assistantOpen = userWantsOpen && atelierEnabled
 
   const navigate = useNavigate()
@@ -195,6 +205,11 @@ export default function AppShell() {
     return () => document.removeEventListener('keydown', handleKeyDown)
   }, [atelierEnabled])
 
+  const handleLogout = () => requestLeave(
+    () => logout({ logoutParams: { returnTo: window.location.origin } }),
+    { unloadsPage: true },
+  )
+
   const initials = user?.name
     ? user.name.split(' ').map((n: string) => n[0]).join('').toUpperCase().slice(0, 2)
     : '?'
@@ -208,7 +223,7 @@ export default function AppShell() {
         <SidebarContent
           user={user}
           initials={initials}
-          logout={logout}
+          onLogout={handleLogout}
           location={location}
         />
       </aside>
@@ -252,7 +267,7 @@ export default function AppShell() {
             <TooltipContent side="bottom">
               {atelierEnabled
                 ? (assistantOpen ? 'Close Assistant' : 'Open Assistant')
-                : 'Open a student, session, or group to use the assistant'}
+                : atelierDisabledReason}
             </TooltipContent>
           </Tooltip>
           <Avatar className="h-8 w-8">
@@ -269,8 +284,10 @@ export default function AppShell() {
             <SidebarContent
               user={user}
               initials={initials}
-              logout={logout}
+              onLogout={() => { setDrawerOpen(false); handleLogout() }}
               location={location}
+              // Close even when the navigation is held back by the recording question
+              onNavigate={() => setDrawerOpen(false)}
             />
           </div>
         </SheetContent>
@@ -315,7 +332,7 @@ export default function AppShell() {
         <TooltipContent side="left">
           {atelierEnabled
             ? <>Open Assistant <kbd data-slot="kbd">⌘K</kbd></>
-            : 'Open a student, session, or group to use the assistant'}
+            : atelierDisabledReason}
         </TooltipContent>
       </Tooltip>
 
