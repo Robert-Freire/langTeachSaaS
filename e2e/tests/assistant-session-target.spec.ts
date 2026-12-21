@@ -16,6 +16,7 @@ const NEW = {
   duration: '45',
   topicTags: JSON.stringify([{ tag: 'subjuntivo', category: 'grammar' }]),
 }
+const EDITED_TITLE = 'Subjuntivo, corregido por el profesor'
 const OLD_HOMEWORK = 'Leer el capítulo tres y contestar las preguntas de la página cuarenta y dos.'
 
 function day(offset: number) {
@@ -102,7 +103,11 @@ for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['p
       await expect(value(page, 'topicTags')).toHaveText('ser, estar → subjuntivo')
       await shot('2-existing')
 
+      await page.getByTestId('modify-btn-title').click()
+      await page.getByTestId('modify-input-title').fill(EDITED_TITLE)
+      await page.getByTestId('modify-save-btn-title').click()
       await page.getByTestId('session-target-change').click()
+      await expect(value(page, 'title')).toHaveText(EDITED_TITLE)
       await page.getByTestId(`session-picker-row-${before}`).click()
       await expect(target(page)).toContainText('Pretérito')
       await expect(value(page, 'homeworkAssigned')).toHaveText(`Hacer la redacción. → ${NEW.homeworkAssigned}`)
@@ -117,11 +122,11 @@ for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['p
       await page.getByTestId('apply-all-btn').click()
       await expect(page).toHaveURL(new RegExp(`/sessions/${today}/edit$`), { timeout: NAV_TIMEOUT })
       // The open page is the target now
-      await expect(target(page)).toContainText(NEW.title, { timeout: UI_TIMEOUT })
+      await expect(target(page)).toContainText(EDITED_TITLE, { timeout: UI_TIMEOUT })
       await expect(page.getByTestId('session-target-change')).toHaveCount(0)
       await shot('3-session-page')
       expect(await api(page, `/api${home}/sessions/${today}`))
-        .toMatchObject({ title: NEW.title, duration: 45, homeworkAssigned: OLD_HOMEWORK })
+        .toMatchObject({ title: EDITED_TITLE, duration: 45, homeworkAssigned: OLD_HOMEWORK })
       expect(await api(page, `/api${home}/sessions`)).toHaveLength(5)
     })
 
@@ -131,6 +136,8 @@ for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['p
       await expect(page.getByTestId('session-picker-empty')).toBeVisible({ timeout: UI_TIMEOUT })
       await shot('4-group-empty')
       await page.getByTestId('session-picker-new').click()
+      const shown = new Date(`${day(-2)}T00:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+      await expect(target(page)).toHaveText(`New session · ${shown}`)
       await page.getByTestId('apply-btn-title').click()
       await expect(target(page)).toContainText(NEW.title, { timeout: UI_TIMEOUT })
       await expect(page.getByTestId('session-target-change')).toHaveCount(0)
@@ -143,6 +150,22 @@ for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['p
       expect(sessions).toHaveLength(1)
       expect(sessions[0]).toMatchObject({ title: NEW.title, homeworkAssigned: NEW.homeworkAssigned, duration: 45, topicTags: NEW.topicTags })
       expect(sessions[0].sessionDate).toContain(day(-2))
+
+      // A second note goes to the same session, and shows what that one has now
+      await page.route('**/api/assistant/propose', route => route.fulfill({ json: { proposals: [
+        { id: 'homeworkAssigned', type: 'session', field: 'homeworkAssigned', label: 'homeworkAssigned', oldValue: null, newValue: 'Otra tarea.', payload: null },
+      ] } }))
+      await page.getByTestId('assistant-input').fill('Se me olvidaba otra cosa.')
+      await page.getByTestId('assistant-input').press('Enter')
+      await expect(page.getByTestId('apply-all-btn')).toBeEnabled({ timeout: UI_TIMEOUT })
+      await expect(target(page)).toContainText(NEW.title)
+      await expect(value(page, 'homeworkAssigned')).toHaveText(`${NEW.homeworkAssigned} → Otra tarea.`)
+
+      // Opened from its own page, the session is the target from the start
+      await sendNote(page, `${home}/sessions/${sessions[0].id}/edit`)
+      await expect(target(page)).toContainText(NEW.title, { timeout: UI_TIMEOUT })
+      await expect(page.getByTestId('session-target-change')).toHaveCount(0)
+      await expect(page.getByTestId('session-picker-banner')).toHaveCount(0)
     })
   })
 }
