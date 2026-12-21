@@ -1,5 +1,5 @@
 import { apiClient } from '../lib/apiClient'
-import { createSession } from './sessionLogs'
+import { createSession, type SessionLog } from './sessionLogs'
 
 export interface NewStudentData {
   name: string
@@ -116,7 +116,7 @@ export async function applySessionProposal(
   sessionId: string,
   field: string,
   value: string,
-): Promise<void> {
+): Promise<SessionLog> {
   let patchValue: string | number = value
   if (field === 'duration') {
     const parsed = Number(value)
@@ -125,7 +125,8 @@ export async function applySessionProposal(
     }
     patchValue = parsed
   }
-  await apiClient.patch(`/api/students/${studentId}/sessions/${sessionId}`, { [field]: patchValue })
+  const res = await apiClient.patch<SessionLog>(`/api/students/${studentId}/sessions/${sessionId}`, { [field]: patchValue })
+  return res.data
 }
 
 export async function applyGroupSessionProposal(
@@ -133,7 +134,7 @@ export async function applyGroupSessionProposal(
   sessionId: string,
   field: string,
   value: string,
-): Promise<void> {
+): Promise<SessionLog> {
   let patchValue: string | number = value
   if (field === 'duration') {
     const parsed = Number(value)
@@ -142,7 +143,8 @@ export async function applyGroupSessionProposal(
     }
     patchValue = parsed
   }
-  await apiClient.patch(`/api/groups/${groupId}/sessions/${sessionId}`, { [field]: patchValue })
+  const res = await apiClient.patch<SessionLog>(`/api/groups/${groupId}/sessions/${sessionId}`, { [field]: patchValue })
+  return res.data
 }
 
 export async function applyTodoProposal(

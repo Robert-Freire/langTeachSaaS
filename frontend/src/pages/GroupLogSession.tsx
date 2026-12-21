@@ -29,8 +29,10 @@ import { suggestTopicTags } from '@/lib/suggestTopicTags'
 import { formatDate as formatDateUtil, relativeTime, todayLocalDateStr } from '@/utils/formatDate'
 import { getInitials } from '@/utils/nameUtils'
 import { useGroupSessionAutosave } from '@/hooks/useGroupSessionAutosave'
+import { useAssistantFieldSync } from '@/hooks/useAssistantFieldSync'
 import { useSessionRecordingGuard } from '@/hooks/useSessionRecordingGuard'
 import { logger } from '@/lib/logger'
+import { durationFromForm, durationToForm } from '@/lib/sessionDuration'
 
 const PULSE_TIMEOUT_MS = 2800
 
@@ -227,17 +229,9 @@ export default function GroupLogSession() {
     setIsCancelled(editSession.isCancelled)
     setTopicTags(parseTopicTags(editSession.topicTags ?? '[]'))
     setSessionTitle(editSession.title ?? undefined)
-    const dur = editSession.duration
-    if (dur === null || dur === undefined) {
-      setDurationChoice('other')
-      setDurationOther('')
-    } else if ([25, 30, 45, 50, 60, 90].includes(dur)) {
-      setDurationChoice(String(dur))
-      setDurationOther('')
-    } else {
-      setDurationChoice('other')
-      setDurationOther(String(dur))
-    }
+    const duration = durationToForm(editSession.duration)
+    setDurationChoice(duration.choice)
+    setDurationOther(duration.other)
     try {
       const parsed = JSON.parse(editSession.suggestedDifficulties || '[]') as unknown[]
       setSuggestedDifficulties(Array.isArray(parsed) ? parsed.filter(isSuggestedDifficulty) : [])
@@ -249,9 +243,7 @@ export default function GroupLogSession() {
   const getFormDataRef = useRef<(() => CreateSessionLogRequest) | null>(null)
 
   useEffect(() => {
-    const dur = durationChoice === 'other'
-      ? (parseInt(durationOther, 10) || null)
-      : parseInt(durationChoice, 10)
+    const dur = durationFromForm(durationChoice, durationOther)
 
     getFormDataRef.current = (): CreateSessionLogRequest => ({
       sessionDate: sessionDate ? `${sessionDate}T${sessionTime || '00:00'}:00` : null,
@@ -290,10 +282,32 @@ export default function GroupLogSession() {
   useEffect(() => { sessionDateRef.current = sessionDate }, [sessionDate])
   useEffect(() => { sessionTimeRef.current = sessionTime }, [sessionTime])
 
-  const { status: saveStatus, sessionId: autosavedSessionId, lastSavedAt, scheduleTextSave, saveNow } = useGroupSessionAutosave(
+  const { status: saveStatus, sessionId: autosavedSessionId, lastSavedAt, scheduleTextSave, saveNow, isOwnSave } = useGroupSessionAutosave(
     groupId ?? undefined,
     getFormDataRef,
     sessionId,
+  )
+
+  useAssistantFieldSync(
+    editSession,
+    {
+      title: sessionTitle ?? '', actualContent, generalNotes, homeworkAssigned, nextSessionTopics,
+      duration: durationFromForm(durationChoice, durationOther), topicTags,
+    },
+    {
+      title: setSessionTitle,
+      actualContent: setActualContent,
+      generalNotes: setGeneralNotes,
+      homeworkAssigned: setHomeworkAssigned,
+      nextSessionTopics: setNextSessionTopics,
+      duration: minutes => {
+        const duration = durationToForm(minutes)
+        setDurationChoice(duration.choice)
+        setDurationOther(duration.other)
+      },
+      topicTags: setTopicTags,
+    },
+    isOwnSave,
   )
 
   const doneNavTarget = isEditMode ? `/groups/${groupId}?tab=sessions` : `/groups/${groupId}`

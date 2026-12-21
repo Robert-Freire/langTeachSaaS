@@ -3,9 +3,9 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest'
 import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useAtelierAssistant } from './useAtelierAssistant'
+import type { SessionLog } from '../api/sessionLogs'
 
-function makeWrapper() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function makeWrapper(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return ({ children }: { children: React.ReactNode }) =>
     React.createElement(QueryClientProvider, { client: qc }, children)
 }
@@ -15,6 +15,7 @@ vi.mock('../api/assistant', () => ({
   applyStudentProposal: vi.fn(),
   applyStudentProposalAppend: vi.fn(),
   applySessionProposal: vi.fn(),
+  applyGroupSessionProposal: vi.fn(),
   applyTodoProposal: vi.fn(),
   applyNewSessionProposal: vi.fn(),
 }))
@@ -35,6 +36,7 @@ const mockPropose = vi.mocked(assistantApi.proposeAssistant)
 const mockApplyStudent = vi.mocked(assistantApi.applyStudentProposal)
 const mockApplyStudentAppend = vi.mocked(assistantApi.applyStudentProposalAppend)
 const mockApplySession = vi.mocked(assistantApi.applySessionProposal)
+const mockApplyGroupSession = vi.mocked(assistantApi.applyGroupSessionProposal)
 const mockApplyTodo = vi.mocked(assistantApi.applyTodoProposal)
 const mockApplyNewSession = vi.mocked(assistantApi.applyNewSessionProposal)
 const mockCreateStudent = vi.mocked(studentsApi.createStudent)
@@ -45,6 +47,10 @@ const sampleProposals = [
   { id: 'p2', type: 'session' as const, field: 'title', label: 'Session Title', oldValue: null, newValue: 'Past Perfect' },
   { id: 'p3', type: 'todo' as const, field: 'text', label: 'Teaching Idea', oldValue: null, newValue: 'Review passive voice' },
 ]
+
+function makeSession(overrides: Partial<SessionLog> = {}): SessionLog {
+  return { id: 'session-1', studentId: 'student-1', groupId: null, targetType: 'student', targetName: 'Test', sessionDate: '2026-05-09', title: 'Session', isCancelled: false, createdAt: '', updatedAt: '', plannedContent: null, actualContent: null, homeworkAssigned: null, previousHomeworkStatus: 0, previousHomeworkStatusName: 'NotApplicable', nextSessionTopics: null, generalNotes: null, levelReassessmentSkill: null, levelReassessmentLevel: null, linkedLessonId: null, topicTags: '[]', status: 1, statusName: 'Confirmed', mentionedDifficultyPairs: '[]', suggestedDifficulties: '[]', duration: null, hasVoiceNote: false, ...overrides }
+}
 
 describe('useAtelierAssistant', () => {
   beforeEach(() => {
@@ -122,7 +128,7 @@ describe('useAtelierAssistant', () => {
 
   it('apply: routes session proposal to applySessionProposal', async () => {
     mockPropose.mockResolvedValueOnce({ proposals: [sampleProposals[1]] })
-    mockApplySession.mockResolvedValueOnce(undefined)
+    mockApplySession.mockResolvedValueOnce(makeSession())
     const { result } = renderHook(() => useAtelierAssistant('student-1', 'session-1'), { wrapper: makeWrapper() })
 
     act(() => { result.current.submit('text') })
@@ -210,7 +216,7 @@ describe('useAtelierAssistant', () => {
   it('applyAll: applies only proposed cards sequentially', async () => {
     mockPropose.mockResolvedValueOnce({ proposals: sampleProposals.slice(0, 2) })
     mockApplyStudent.mockResolvedValueOnce(undefined)
-    mockApplySession.mockResolvedValueOnce(undefined)
+    mockApplySession.mockResolvedValueOnce(makeSession())
     const { result } = renderHook(() => useAtelierAssistant('student-1', 'session-1'), { wrapper: makeWrapper() })
 
     act(() => { result.current.submit('text') })
@@ -555,7 +561,7 @@ describe('useAtelierAssistant', () => {
   it('apply: session proposal with sessionId "new" creates a session then applies', async () => {
     const fakeSession = { id: 'created-123', studentId: 'student-1', groupId: null, targetType: 'student' as const, targetName: 'Test', sessionDate: '2026-05-09', title: 'Session', isCancelled: false, createdAt: '', updatedAt: '', plannedContent: null, actualContent: null, homeworkAssigned: null, previousHomeworkStatus: 0, previousHomeworkStatusName: 'NotApplicable' as const, nextSessionTopics: null, generalNotes: null, levelReassessmentSkill: null, levelReassessmentLevel: null, linkedLessonId: null, topicTags: '[]', status: 1, statusName: 'Confirmed' as const, mentionedDifficultyPairs: '[]', suggestedDifficulties: '[]', duration: null, hasVoiceNote: false }
     mockCreateSession.mockResolvedValueOnce(fakeSession)
-    mockApplySession.mockResolvedValueOnce(undefined)
+    mockApplySession.mockResolvedValueOnce(makeSession())
     const onAfterSessionApply = vi.fn()
 
     mockPropose.mockResolvedValueOnce({ proposals: [sampleProposals[1]] })
@@ -573,7 +579,7 @@ describe('useAtelierAssistant', () => {
   it('apply: uses extractedSessionDate from propose response when creating new session', async () => {
     const fakeSession = { id: 'created-789', studentId: 'student-1', groupId: null, targetType: 'student' as const, targetName: 'Test', sessionDate: '2026-05-10T13:00', title: 'Session', isCancelled: false, createdAt: '', updatedAt: '', plannedContent: null, actualContent: null, homeworkAssigned: null, previousHomeworkStatus: 0, previousHomeworkStatusName: 'NotApplicable' as const, nextSessionTopics: null, generalNotes: null, levelReassessmentSkill: null, levelReassessmentLevel: null, linkedLessonId: null, topicTags: '[]', status: 1, statusName: 'Confirmed' as const, mentionedDifficultyPairs: '[]', suggestedDifficulties: '[]', duration: null, hasVoiceNote: false }
     mockCreateSession.mockResolvedValueOnce(fakeSession)
-    mockApplySession.mockResolvedValueOnce(undefined)
+    mockApplySession.mockResolvedValueOnce(makeSession())
 
     mockPropose.mockResolvedValueOnce({ proposals: [sampleProposals[1]], extractedSessionDate: '2026-05-10T13:00' })
     const { result } = renderHook(() => useAtelierAssistant('student-1', 'new'), { wrapper: makeWrapper() })
@@ -588,7 +594,7 @@ describe('useAtelierAssistant', () => {
     const sessionProp2 = { id: 'p4', type: 'session' as const, field: 'generalNotes', label: 'Notes', oldValue: null, newValue: 'Reviewed past perfect' }
     const fakeSession = { id: 'created-456', studentId: 'student-1', groupId: null, targetType: 'student' as const, targetName: 'Test', sessionDate: '2026-05-09', title: 'Session', isCancelled: false, createdAt: '', updatedAt: '', plannedContent: null, actualContent: null, homeworkAssigned: null, previousHomeworkStatus: 0, previousHomeworkStatusName: 'NotApplicable' as const, nextSessionTopics: null, generalNotes: null, levelReassessmentSkill: null, levelReassessmentLevel: null, linkedLessonId: null, topicTags: '[]', status: 1, statusName: 'Confirmed' as const, mentionedDifficultyPairs: '[]', suggestedDifficulties: '[]', duration: null, hasVoiceNote: false }
     mockCreateSession.mockResolvedValueOnce(fakeSession)
-    mockApplySession.mockResolvedValue(undefined)
+    mockApplySession.mockResolvedValue(makeSession())
 
     mockPropose.mockResolvedValueOnce({ proposals: [sampleProposals[1], sessionProp2] })
     const { result } = renderHook(() => useAtelierAssistant('student-1', 'new'), { wrapper: makeWrapper() })
@@ -651,5 +657,156 @@ describe('useAtelierAssistant', () => {
     // State must remain clear -- stale response discarded
     expect(result.current.proposals).toHaveLength(0)
     expect(result.current.processing).toBe(false)
+  })
+
+  describe('saving session proposals (#1419)', () => {
+    const fields = ['title', 'generalNotes', 'nextSessionTopics']
+    const sessionProposals = fields.map((field, i) => (
+      { id: `s${i}`, type: 'session' as const, field, label: field, oldValue: null, newValue: `new ${field}` }
+    ))
+
+    async function setup(sessionId: string, groupId?: string) {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const onAfterSessionApply = vi.fn()
+      mockPropose.mockResolvedValueOnce({ proposals: sessionProposals })
+      const hook = renderHook(
+        () => useAtelierAssistant(groupId ? null : 'student-1', sessionId, onAfterSessionApply, groupId),
+        { wrapper: makeWrapper(qc) },
+      )
+      act(() => { hook.result.current.submit('text') })
+      await act(async () => { await vi.runAllTimersAsync() })
+      return { qc, onAfterSessionApply, ...hook }
+    }
+
+    it('applyAll on a new session opens the page once, after the last proposal is saved', async () => {
+      mockCreateSession.mockResolvedValueOnce(makeSession({ id: 'created-1' }))
+      const { result, onAfterSessionApply } = await setup('new')
+      mockApplySession.mockImplementation(async () => {
+        expect(onAfterSessionApply).not.toHaveBeenCalled()
+        return makeSession({ id: 'created-1' })
+      })
+      await act(async () => { await result.current.applyAll() })
+      expect(result.current.proposals.map(p => p.status)).toEqual(['applied', 'applied', 'applied'])
+      expect(onAfterSessionApply.mock.calls).toEqual([['created-1']])
+    })
+
+    it('a second applyAll while the first is running does nothing', async () => {
+      mockCreateSession.mockResolvedValueOnce(makeSession({ id: 'created-1' }))
+      const { result, onAfterSessionApply } = await setup('new')
+      let saved = 0
+      mockApplySession.mockImplementation(async () => {
+        await new Promise(r => setTimeout(r, 50))
+        saved++
+        return makeSession({ id: 'created-1' })
+      })
+      onAfterSessionApply.mockImplementation(() => { expect(saved).toBe(3) })
+      await act(async () => {
+        const both = Promise.all([result.current.applyAll(), result.current.applyAll()])
+        await vi.runAllTimersAsync()
+        await both
+      })
+      expect(mockApplySession).toHaveBeenCalledTimes(3)
+      expect(onAfterSessionApply).toHaveBeenCalledTimes(1)
+    })
+
+    it('a card applied on its own during applyAll leaves opening the page to applyAll', async () => {
+      mockCreateSession.mockResolvedValueOnce(makeSession({ id: 'created-1' }))
+      const { result, onAfterSessionApply } = await setup('new')
+      let saved = 0
+      mockApplySession.mockImplementation(async () => {
+        await new Promise(r => setTimeout(r, 50))
+        saved++
+        return makeSession({ id: 'created-1' })
+      })
+      onAfterSessionApply.mockImplementation(() => { expect(saved).toBe(3) })
+      await act(async () => {
+        const both = Promise.all([result.current.applyAll(), result.current.apply('s1')])
+        await vi.runAllTimersAsync()
+        await both
+      })
+      expect(mockApplySession).toHaveBeenCalledTimes(3)
+      expect(onAfterSessionApply).toHaveBeenCalledTimes(1)
+    })
+
+    it('applyAll works again right after a discard, while the old save is still running', async () => {
+      const { result, onAfterSessionApply } = await setup('session-1')
+      let finish!: (s: SessionLog) => void
+      mockApplySession.mockReturnValueOnce(new Promise(r => { finish = r })).mockResolvedValue(makeSession())
+      let first!: Promise<unknown>
+      await act(async () => { first = Promise.resolve(result.current.applyAll()); await vi.advanceTimersByTimeAsync(10) })
+      act(() => { result.current.reset() })
+      mockPropose.mockResolvedValueOnce({ proposals: [{ ...sessionProposals[0], id: 'again' }] })
+      act(() => { result.current.submit('text') })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+      await act(async () => {
+        const second = result.current.applyAll()
+        finish(makeSession())
+        await Promise.all([first, second])
+      })
+      expect(result.current.proposals.map(p => [p.id, p.status])).toEqual([['again', 'applied']])
+      expect(onAfterSessionApply).toHaveBeenCalledTimes(1)
+    })
+
+    it('applyAll still opens the page when one proposal fails, and the failed one can be retried', async () => {
+      mockCreateSession.mockResolvedValueOnce(makeSession({ id: 'created-1' }))
+      const { result, onAfterSessionApply } = await setup('new')
+      mockApplySession.mockResolvedValue(makeSession({ id: 'created-1' })).mockRejectedValueOnce(new Error('Network error'))
+      await act(async () => { await result.current.applyAll() })
+      expect(result.current.proposals.map(p => p.status)).toEqual(['error', 'applied', 'applied'])
+      expect(onAfterSessionApply.mock.calls).toEqual([['created-1']])
+
+      await act(async () => { await result.current.apply('s0') })
+      expect(result.current.proposals[0].status).toBe('applied')
+      expect(mockCreateSession).toHaveBeenCalledTimes(1)
+    })
+
+    it('applyAll does not open the page when every session proposal fails', async () => {
+      mockCreateSession.mockResolvedValueOnce(makeSession({ id: 'created-1' }))
+      const { result, onAfterSessionApply } = await setup('new')
+      mockApplySession.mockRejectedValue(new Error('Network error'))
+      await act(async () => { await result.current.applyAll() })
+      expect(onAfterSessionApply).not.toHaveBeenCalled()
+    })
+
+    it('applyAll does not open the page when the assistant is discarded meanwhile', async () => {
+      mockCreateSession.mockResolvedValueOnce(makeSession({ id: 'created-1' }))
+      const { result, onAfterSessionApply } = await setup('new')
+      let finish!: (s: SessionLog) => void
+      mockApplySession.mockReturnValueOnce(new Promise(r => { finish = r }))
+      let applying!: Promise<unknown>
+      await act(async () => { applying = Promise.resolve(result.current.applyAll()); await vi.advanceTimersByTimeAsync(10) })
+      act(() => { result.current.reset() })
+      await act(async () => { finish(makeSession({ id: 'created-1' })); await applying })
+      expect(mockApplySession).toHaveBeenCalledTimes(1)
+      expect(onAfterSessionApply).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['student', undefined, ['session', 'student-1', 'session-1'], mockApplySession],
+      ['group', 'group-1', ['group-session', 'group-1', 'session-1'], mockApplyGroupSession],
+    ] as const)('puts each saved %s session in the cache the page reads from', async (_, groupId, key, mockPatch) => {
+      const { result, qc } = await setup('session-1', groupId)
+      mockPatch.mockResolvedValue(makeSession({ title: 'from the server' }))
+      await act(async () => { await result.current.apply('s0') })
+      expect(qc.getQueryData<SessionLog>(key)?.title).toBe('from the server')
+    })
+
+    it('saves cards applied at the same time one after another', async () => {
+      const { result } = await setup('session-1')
+      let running = 0, most = 0
+      mockApplySession.mockImplementation(async () => {
+        most = Math.max(most, ++running)
+        await new Promise(r => setTimeout(r, 50))
+        running--
+        return makeSession()
+      })
+      await act(async () => {
+        const all = Promise.all(['s0', 's1', 's2'].map(id => result.current.apply(id)))
+        await vi.runAllTimersAsync()
+        await all
+      })
+      expect(mockApplySession).toHaveBeenCalledTimes(3)
+      expect(most).toBe(1)
+    })
   })
 })

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type ElementType } from 'react'
+import { useState, useEffect, useCallback, useRef, type ElementType } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth0 } from '@auth0/auth0-react'
 import { useQuery } from '@tanstack/react-query'
@@ -173,7 +173,11 @@ export default function AppShell() {
     select: (s) => s.name,
   })
 
+  const currentStudentIdRef = useRef(studentId)
+  useEffect(() => { currentStudentIdRef.current = studentId }, [studentId])
   const handleAfterSessionApply = useCallback((appliedSessionId: string) => {
+    // The teacher may have moved to another student or group while the proposals were saved
+    if (currentStudentIdRef.current !== studentId) return
     setPickerSessionId(null)
     if (studentId) {
       navigate(`/students/${studentId}/sessions/${appliedSessionId}/edit`)
