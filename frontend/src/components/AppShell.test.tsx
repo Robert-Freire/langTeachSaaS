@@ -126,7 +126,7 @@ describe('AppShell', () => {
     await waitFor(() => expect(applySessionProposal).toHaveBeenCalled())
 
     await act(async () => { await router.navigate(currentPath) })
-    await act(async () => { finish({ id: 's1' }); await new Promise(r => setTimeout(r, 20)) })
+    await act(async () => { finish({ id: 's1', title: 'New title', sessionDate: '2026-05-01', topicTags: '[]' }); await new Promise(r => setTimeout(r, 20)) })
     expect(router.state.location.pathname).toBe(expectedPath)
   })
 
