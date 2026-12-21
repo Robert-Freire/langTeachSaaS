@@ -230,6 +230,22 @@ describe.each(pages)('recording a session ($name)', ({ path, home }) => {
     expect(JSON.stringify(saves)).toContain('Typed by hand')
   })
 
+  it('protects an existing audio file while it is processed', async () => {
+    const upload = deferred<voiceNotesApi.VoiceNote>()
+    vi.mocked(voiceNotesApi.uploadVoiceNote).mockReturnValue(upload.promise)
+    const router = await renderPage()
+    fireEvent.change(screen.getByTestId('audio-file-input'), {
+      target: { files: [new File(['x'], 'class.webm', { type: 'audio/webm' })] },
+    })
+    await waitFor(() => expectLocked('Processing recording...'))
+    await userEvent.click(screen.getByTestId('back-button'))
+    await userEvent.click(await screen.findByRole('button', { name: 'Stay on this page' }))
+    expect(router.state.location.pathname).toBe(path)
+    await act(async () => upload.resolve(NOTE))
+    await expectUnlocked()
+    expect(screen.getByTestId('actual-content')).toHaveValue('Subjunctive')
+  })
+
   it('unlocks without a leave question when the analysis fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     extract.mockRejectedValue(new Error('boom'))
