@@ -50,12 +50,22 @@ describe('sessionSaves', () => {
     expect(put).toHaveBeenCalledWith(form)
   })
 
-  it('a form read after the assistant saved is sent as it is, so the teacher can change it back', async () => {
+  it('a form read before the page has shown the applied value does not undo it', async () => {
     const assistant = startAssistantSave('homeworkAssigned', { homeworkAssigned: 'applied' })
     assistant.finish()
     await assistant.saved
     await savePageForm(client, 's1', FORM, assistantSaveCount(client, 's1'), put)
+    expect(put).toHaveBeenCalledWith({ ...FORM, homeworkAssigned: 'applied' })
+  })
+
+  it('a form read after the assistant saved is sent as it is, so the teacher can change it back', async () => {
+    const assistant = startAssistantSave('homeworkAssigned', { homeworkAssigned: 'applied' })
+    assistant.finish()
+    await assistant.saved
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000)
+    await savePageForm(client, 's1', FORM, assistantSaveCount(client, 's1'), put)
     expect(put).toHaveBeenCalledWith(FORM)
+    vi.mocked(Date.now).mockRestore()
   })
 
   it('the assistant waits for a page save, and a failed save does not block the next', async () => {

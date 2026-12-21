@@ -24,9 +24,14 @@ vi.mock('../api/students', () => ({
   createStudent: vi.fn(),
 }))
 
-vi.mock('../api/sessionLogs', () => ({
+vi.mock('../api/sessionLogs', async importOriginal => ({
+  ...await importOriginal<typeof import('../api/sessionLogs')>(),
   createSession: vi.fn(),
 }))
+
+vi.mock('../api/groups', () => ({ createGroupSession: vi.fn() }))
+import { createGroupSession } from '../api/groups'
+const mockCreateGroupSession = vi.mocked(createGroupSession)
 
 import * as assistantApi from '../api/assistant'
 import * as studentsApi from '../api/students'
@@ -85,7 +90,7 @@ describe('useAtelierAssistant', () => {
 
   it('submit: calls proposeAssistant with studentId and sessionId', async () => {
     mockPropose.mockResolvedValueOnce({ proposals: [] })
-    const { result } = renderHook(() => useAtelierAssistant('student-1', 'session-1'), { wrapper: makeWrapper() })
+    const { result } = renderHook(() => useAtelierAssistant('student-1', 'session-1', undefined, undefined, { openSessionId: 'session-1' }), { wrapper: makeWrapper() })
     act(() => { result.current.submit('Some text') })
     await act(async () => { await vi.runAllTimersAsync() })
     expect(mockPropose).toHaveBeenCalledWith('Some text', 'student-1', 'session-1', undefined, undefined)
@@ -807,6 +812,130 @@ describe('useAtelierAssistant', () => {
       })
       expect(mockApplySession).toHaveBeenCalledTimes(3)
       expect(most).toBe(1)
+    })
+  })
+
+  describe('which session the notes go to (#1422)', () => {
+    const cards = ['homeworkAssigned', 'generalNotes'].map((field, i) => (
+      { id: `s${i}`, type: 'session' as const, field, label: field, oldValue: null, newValue: `new ${field}` }
+    ))
+    type Props = { studentId?: string | null; groupId?: string | null; sessionId: string | null; openSessionId?: string | null }
+
+    async function setup(initialProps: Props, extractedSessionDate?: string) {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const onSessionCreated = vi.fn()
+      mockPropose.mockResolvedValueOnce({ proposals: cards, extractedSessionDate })
+      const hook = renderHook(
+        ({ studentId = null, groupId, sessionId, openSessionId }: Props) =>
+          useAtelierAssistant(studentId, sessionId, undefined, groupId, { openSessionId, onSessionCreated }),
+        { wrapper: makeWrapper(qc), initialProps },
+      )
+      act(() => { hook.result.current.submit('text') })
+      await act(async () => { await vi.runAllTimersAsync() })
+      return { qc, onSessionCreated, ...hook }
+    }
+    const statuses = (r: { current: { proposals: { status: string }[] } }) => r.current.proposals.map(p => p.status)
+
+    it.each([
+      ['Apply all', async (a: ReturnType<typeof useAtelierAssistant>) => { await a.applyAll() }],
+      ['two cards at once', async (a: ReturnType<typeof useAtelierAssistant>) => { await Promise.all([a.apply('s0'), a.apply('s1')]) }],
+    ])('group, new session, %s: one session gets every field', async (_, applyThem) => {
+      mockCreateGroupSession.mockResolvedValueOnce(makeSession({ id: 'g1' }))
+      mockApplyGroupSession.mockResolvedValue(makeSession({ id: 'g1' }))
+      const { result, onSessionCreated } = await setup({ groupId: 'group-1', sessionId: 'new' }, '2026-05-10')
+      expect(result.current.newSessionDate).toBe('2026-05-10')
+      await act(async () => { await applyThem(result.current) })
+      expect(statuses(result)).toEqual(['applied', 'applied'])
+      expect(mockCreateGroupSession.mock.calls).toEqual([['group-1', expect.objectContaining({ sessionDate: '2026-05-10' })]])
+      expect(mockApplyGroupSession.mock.calls.map(c => [c[1], c[2]])).toEqual([['g1', 'homeworkAssigned'], ['g1', 'generalNotes']])
+      expect(onSessionCreated.mock.calls).toEqual([['g1']])
+    })
+
+    it('Apply all still fills one session when it becomes the target halfway', async () => {
+      mockCreateGroupSession.mockResolvedValueOnce(makeSession({ id: 'g1' }))
+      const { result, onSessionCreated, rerender } = await setup({ groupId: 'group-1', sessionId: 'new' })
+      onSessionCreated.mockImplementation(id => rerender({ groupId: 'group-1', sessionId: id }))
+      mockApplyGroupSession.mockResolvedValue(makeSession({ id: 'g1' }))
+      await act(async () => { await result.current.applyAll() })
+      expect(statuses(result)).toEqual(['applied', 'applied'])
+      expect(mockCreateGroupSession).toHaveBeenCalledTimes(1)
+    })
+
+    it('choosing New session again creates another one', async () => {
+      mockCreateGroupSession.mockResolvedValueOnce(makeSession({ id: 'g1' })).mockResolvedValueOnce(makeSession({ id: 'g2' }))
+      mockApplyGroupSession.mockResolvedValue(makeSession())
+      const { result, rerender } = await setup({ groupId: 'group-1', sessionId: 'new' })
+      await act(async () => { await result.current.apply('s0') })
+      rerender({ groupId: 'group-1', sessionId: 'g1' })
+      rerender({ groupId: 'group-1', sessionId: 'new' })
+      await act(async () => { await result.current.apply('s1') })
+      expect(mockApplyGroupSession.mock.calls.map(c => c[1])).toEqual(['g1', 'g2'])
+    })
+
+    it('a new session for another student is not the one made for the first', async () => {
+      mockCreateSession.mockResolvedValueOnce(makeSession({ id: 'a1' })).mockResolvedValueOnce(makeSession({ id: 'b1' }))
+      mockApplySession.mockResolvedValue(makeSession())
+      const { result, rerender } = await setup({ studentId: 'a', sessionId: 'new' })
+      await act(async () => { await result.current.apply('s0') })
+      rerender({ studentId: 'b', sessionId: 'new' })
+      await act(async () => { await result.current.apply('s1') })
+      expect(mockApplySession.mock.calls.map(c => [c[0], c[1]])).toEqual([['a', 'a1'], ['b', 'b1']])
+    })
+
+    it.each([
+      ['a second note is sent', false, [['a1']]],
+      ['the assistant is closed', true, []],
+    ])('when %s while the session is being created', async (_, close, reported) => {
+      let create!: (s: SessionLog) => void
+      mockCreateSession.mockReturnValueOnce(new Promise(r => { create = r }))
+      mockApplySession.mockResolvedValue(makeSession())
+      const { result, onSessionCreated } = await setup({ studentId: 'a', sessionId: 'new' })
+      let applying!: Promise<unknown>
+      act(() => { applying = Promise.resolve(result.current.apply('s0')) })
+      if (!close) mockPropose.mockResolvedValueOnce({ proposals: [], extractedSessionDate: '2026-06-01' })
+      act(() => { if (close) result.current.reset(); else result.current.submit('second') })
+      await act(async () => { create(makeSession({ id: 'a1' })); await applying; await vi.runAllTimersAsync() })
+      expect(onSessionCreated.mock.calls).toEqual(reported)
+    })
+
+    it('can be retried when the session could not be created', async () => {
+      mockCreateSession.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(makeSession({ id: 'a1' }))
+      mockApplySession.mockResolvedValue(makeSession())
+      const { result } = await setup({ studentId: 'a', sessionId: 'new' })
+      await act(async () => { await result.current.apply('s0') })
+      expect(statuses(result)).toEqual(['error', 'proposed'])
+      await act(async () => { await result.current.apply('s0') })
+      expect(statuses(result)).toEqual(['applied', 'proposed'])
+    })
+
+    it('an applied card remembers the text it replaced', async () => {
+      const { result, qc } = await setup({ groupId: 'group-1', sessionId: 'g1' })
+      qc.setQueryData(['group-session', 'group-1', 'g1'], makeSession({ homeworkAssigned: 'before' }))
+      mockApplyGroupSession.mockResolvedValue(makeSession({ homeworkAssigned: 'new homeworkAssigned' }))
+      await act(async () => { await result.current.apply('s0') })
+      expect(result.current.proposals[0]).toMatchObject({ status: 'applied', oldValue: 'before' })
+    })
+
+    it('tells the API about the open student session only', async () => {
+      const { result, rerender } = await setup({ studentId: 'a', sessionId: 'new' })
+      const again = async () => {
+        mockPropose.mockResolvedValueOnce({ proposals: [] })
+        act(() => { result.current.submit('second') })
+        await act(async () => { await vi.runAllTimersAsync() })
+      }
+      rerender({ studentId: 'a', sessionId: 'picked' })
+      await again()
+      rerender({ studentId: 'a', sessionId: 'open', openSessionId: 'open' })
+      await again()
+      expect(mockPropose.mock.calls.map(c => c[2])).toEqual([undefined, undefined, 'open'])
+    })
+
+    it('a second note without a date keeps the first date while cards are waiting', async () => {
+      const { result } = await setup({ studentId: 'a', sessionId: 'new' }, '2026-05-10')
+      mockPropose.mockResolvedValueOnce({ proposals: [] })
+      act(() => { result.current.submit('second') })
+      await act(async () => { await vi.runAllTimersAsync() })
+      expect(result.current.newSessionDate).toBe('2026-05-10')
     })
   })
 })
